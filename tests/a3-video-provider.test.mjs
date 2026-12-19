@@ -104,3 +104,22 @@ test('forwards only scoped provider actions with the server secret', async () =>
   assert.equal(forwarded.options.headers['x-video-access'], 'provider-secret');
   assert.equal(JSON.parse(forwarded.options.body).tenant_id, 'tenant-a');
 });
+
+test('accepts flow_video and still rejects unknown workflow modes (#3547 / D-159)', async () => {
+  process.env.A3_VIDEO_PROVIDER_TOKEN = 'strong-a3-token';
+  const base = { action: 'provider_init_job', tenant_id: 'tenant-a', project_id: 'project-a', conversation_session_id: 's', correlation_id: 'c', idempotency_key: 'i', brief: 'b' };
+  const bad = responseRecorder();
+  await handler({ method: 'POST', headers: { authorization: 'Bearer strong-a3-token' }, body: { ...base, workflow_mode: 'nope' } }, bad);
+  assert.equal(bad.code, 400);
+  assert.deepEqual(bad.body, { error: 'invalid_workflow_mode' });
+  const cap = responseRecorder();
+  await handler({ method: 'GET', headers: {}, body: {} }, cap);
+  assert.ok(cap.body.workflows.includes('flow_video'));
+  const ok = responseRecorder();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, job: { id: 'j' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  try {
+    await handler({ method: 'POST', headers: { authorization: 'Bearer strong-a3-token' }, body: { ...base, workflow_mode: 'flow_video' } }, ok);
+  } finally { globalThis.fetch = realFetch; }
+  assert.notDeepEqual(ok.body, { error: 'invalid_workflow_mode' });
+});

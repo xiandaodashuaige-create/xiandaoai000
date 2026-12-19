@@ -28,7 +28,7 @@ export default async function handler(req, res) {
       integration_target: 'v3-ads-employee',
       configured: Boolean(process.env.A3_VIDEO_PROVIDER_TOKEN && process.env.VIDEO_AGENT_ACCESS && process.env.SUPABASE_PUBLISHABLE_KEY),
       actions: [...ALLOWED_ACTIONS],
-      workflows: ['remix', 'ai_hybrid', 'image_poster'],
+      workflows: ['remix', 'ai_hybrid', 'image_poster', 'flow_video'],
     });
   }
   if (req.method !== 'POST') return res.status(405).json({ error: 'method_not_allowed' });
@@ -50,7 +50,7 @@ export default async function handler(req, res) {
     for (const required of ['conversation_session_id', 'correlation_id', 'idempotency_key', 'brief']) {
       if (!String(req.body?.[required] || '').trim()) return res.status(400).json({ error: `missing_${required}` });
     }
-    if (!['remix', 'ai_hybrid', 'image_poster'].includes(String(req.body?.workflow_mode || ''))) {
+    if (!['remix', 'ai_hybrid', 'image_poster', 'flow_video'].includes(String(req.body?.workflow_mode || ''))) {
       return res.status(400).json({ error: 'invalid_workflow_mode' });
     }
   }
