@@ -45,8 +45,8 @@ test('failed job retry reuses stored inputs and triggers the cloud worker', () =
   assert.match(retryBlock, /video_agent_create_revision/);
   assert.match(retryBlock, /p_parent_job_id/);
   assert.match(retryBlock, /p_revision_scope:\s*"retry_failed"/);
-  assert.match(retryBlock, /source:\s*"retry_failed_job"/);
-  assert.match(retryBlock, /CLOUD_WORKER_URL/);
+  assert.match(retryBlock, /"retry_failed_job"/);
+  assert.match(retryBlock, /kickCloudWorker\(access, "retry_failed_job"/);
 });
 
 test('retry migration is access checked, input preserving, and idempotent', async () => {
