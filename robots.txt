@@ -1,0 +1,16 @@
+# LULIAN AI (鹿联 AI) official site
+# Search engines and AI search crawlers (Googlebot, Bingbot, OAI-SearchBot,
+# PerplexityBot, Claude-SearchBot and others) may crawl all public pages.
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /worker/
+Disallow: /supabase/
+Disallow: /scripts/
+Disallow: /tests/
+Disallow: /docs/
+Disallow: /previews/
+Disallow: /screenshots/
+Disallow: /uploads/
+
+Sitemap: https://www.xiandaoai.com/sitemap.xml
