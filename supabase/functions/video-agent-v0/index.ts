@@ -8,7 +8,7 @@ const EXPECTED_DIGEST = Deno.env.get("VIDEO_AGENT_ACCESS_DIGEST") ?? "";
 // #3808: www.xiandaoai.com now sits behind Tencent EdgeOne, which answers
 // server-to-server POSTs to /api/video-worker with an nginx 404, so the worker
 // was never woken. Call the Vercel deployment host directly (override by env).
-const CLOUD_WORKER_URL = Deno.env.get("CLOUD_WORKER_URL") ?? "https://xiandaoai000.vercel.app/api/video-worker";
+const CLOUD_WORKER_URL = Deno.env.get("CLOUD_WORKER_URL") || "https://xiandaoai000.vercel.app/api/video-worker";
 function kickCloudWorker(access: string, source: string, jobId: unknown) {
   EdgeRuntime.waitUntil(fetch(CLOUD_WORKER_URL, {
     method: "POST", headers: { "Content-Type": "application/json", "x-video-access": access },

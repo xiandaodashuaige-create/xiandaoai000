@@ -374,21 +374,17 @@ export function cronAuthorised(req, source = process.env) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-const CRON_MAX_JOBS = 3;
-
 export default async function handler(req, res) {
   const oidcToken = String(req.headers['x-vercel-oidc-token'] || process.env.VERCEL_OIDC_TOKEN || '');
   const mediaEnv = oidcToken ? { ...process.env, VERCEL_OIDC_TOKEN: oidcToken } : process.env;
   if (req.method === 'GET' && cronAuthorised(req)) {
-    // Safety net: claim queued cloud jobs even when the submit-time kick was lost.
-    const results = [];
+    // Safety net: claim one queued cloud job per cron tick even when the
+    // submit-time kick was lost. One job per invocation keeps a slow job
+    // (ai_hybrid can wait 210s per clip) from being killed at maxDuration
+    // mid-way and left stuck in `processing`.
     try {
-      for (let index = 0; index < CRON_MAX_JOBS; index += 1) {
-        const result = await runOne(env('VIDEO_AGENT_ACCESS'), mediaEnv);
-        results.push(result);
-        if (!result.claimed) break;
-      }
-      const claimed = results.filter((item) => item.claimed).length;
+      const result = await runOne(env('VIDEO_AGENT_ACCESS'), mediaEnv);
+      const claimed = result.claimed ? 1 : 0;
       if (claimed) console.log('video_worker_cron_claimed', claimed);
       return res.status(200).json({ ok: true, source: 'cron', claimed });
     } catch (error) {
@@ -409,8 +405,9 @@ export default async function handler(req, res) {
     const result = await runOne(env('VIDEO_AGENT_ACCESS'), mediaEnv);
     return res.status(result.ok ? 200 : 202).json(result);
   } catch (error) {
-    console.error('video_worker_failed', safeErrorCode(error instanceof Error ? error.message : String(error)));
-    return res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    const code = safeErrorCode(error instanceof Error ? error.message : String(error));
+    console.error('video_worker_failed', code);
+    return res.status(500).json({ error: code });
   }
 }
 

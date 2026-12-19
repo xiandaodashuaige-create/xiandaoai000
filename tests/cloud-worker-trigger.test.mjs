@@ -7,7 +7,7 @@ const edge = await readFile(new URL('../supabase/functions/video-agent-v0/index.
 
 test('#3808 edge function never kicks the worker through the CDN-fronted www host', () => {
   assert.doesNotMatch(edge, /fetch\(\s*["'`]https:\/\/www\.xiandaoai\.com/);
-  assert.match(edge, /const CLOUD_WORKER_URL = Deno\.env\.get\("CLOUD_WORKER_URL"\) \?\? "https:\/\/xiandaoai000\.vercel\.app\/api\/video-worker"/);
+  assert.match(edge, /const CLOUD_WORKER_URL = Deno\.env\.get\("CLOUD_WORKER_URL"\) \|\| "https:\/\/xiandaoai000\.vercel\.app\/api\/video-worker"/);
 });
 
 test('#3808 every cloud trigger goes through kickCloudWorker, which logs non-2xx replies', () => {
@@ -45,4 +45,34 @@ test('#3808 unauthenticated GET without cron secret stays a harmless status prob
   if (savedAccess === undefined) delete process.env.VIDEO_AGENT_ACCESS; else process.env.VIDEO_AGENT_ACCESS = savedAccess;
   assert.equal(status, 200);
   assert.deepEqual(body, { ok: true, worker: 'VERCEL-CREATIVE-V2' });
+});
+
+test('#3808 authorised cron tick claims at most one job per invocation', async () => {
+  const saved = { ...process.env };
+  const secret = 'cron-secret-for-tests-1234';
+  Object.assign(process.env, {
+    CRON_SECRET: secret, VIDEO_AGENT_ACCESS: 'test-access-code',
+    SUPABASE_URL: 'https://example.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'pk_test',
+  });
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => { calls.push(String(url)); return new Response('null', { status: 200 }); };
+  let status = 0; let body;
+  const res = { status(code) { status = code; return this; }, json(payload) { body = payload; return this; } };
+  try {
+    await handler({ method: 'GET', headers: { authorization: `Bearer ${secret}` } }, res);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+  }
+  assert.equal(status, 200);
+  assert.deepEqual(body, { ok: true, source: 'cron', claimed: 0 });
+  assert.deepEqual(calls, ['https://example.supabase.co/rest/v1/rpc/video_agent_claim_cloud_job']);
+});
+
+test('#3808 worker 500 replies carry only a reason code', async () => {
+  const src = await readFile(new URL('../api/video-worker.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /res\.status\(500\)\.json\(\{ error: error instanceof Error/);
+  assert.doesNotMatch(src, /CRON_MAX_JOBS/);
 });
