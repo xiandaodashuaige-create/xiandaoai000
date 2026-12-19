@@ -363,19 +363,53 @@ async function runOne(accessCode, mediaEnv = process.env) {
   }
 }
 
+// #3808: Vercel Cron calls GET with `Authorization: Bearer <CRON_SECRET>`.
+// When CRON_SECRET is not configured the cron path is a silent no-op.
+export function cronAuthorised(req, source = process.env) {
+  const secret = String(source.CRON_SECRET || '');
+  if (secret.length < 16) return false;
+  const supplied = String(req.headers?.authorization || '');
+  const a = Buffer.from(supplied);
+  const b = Buffer.from(`Bearer ${secret}`);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+const CRON_MAX_JOBS = 3;
+
 export default async function handler(req, res) {
   const oidcToken = String(req.headers['x-vercel-oidc-token'] || process.env.VERCEL_OIDC_TOKEN || '');
   const mediaEnv = oidcToken ? { ...process.env, VERCEL_OIDC_TOKEN: oidcToken } : process.env;
+  if (req.method === 'GET' && cronAuthorised(req)) {
+    // Safety net: claim queued cloud jobs even when the submit-time kick was lost.
+    const results = [];
+    try {
+      for (let index = 0; index < CRON_MAX_JOBS; index += 1) {
+        const result = await runOne(env('VIDEO_AGENT_ACCESS'), mediaEnv);
+        results.push(result);
+        if (!result.claimed) break;
+      }
+      const claimed = results.filter((item) => item.claimed).length;
+      if (claimed) console.log('video_worker_cron_claimed', claimed);
+      return res.status(200).json({ ok: true, source: 'cron', claimed });
+    } catch (error) {
+      console.error('video_worker_cron_failed', safeErrorCode(error instanceof Error ? error.message : String(error)));
+      return res.status(500).json({ error: 'cron_failed' });
+    }
+  }
   if (req.method === 'GET') {
     if (!authorised(req)) return res.status(200).json({ ok: true, worker: WORKER });
     return res.status(200).json({ ok: true, worker: WORKER, capability: ['image_poster', 'remix', 'ai_hybrid', 'voiceover_mix', 'bgm_mix'], provider_adapters: ['openai_image', 'vercel_ai_gateway_image', 'vercel_ai_gateway_video', 'seedance', 'runway'], providers: mediaProviderCapabilities(mediaEnv), mode: 'ai_hybrid_gateway_reference' });
   }
   if (req.method !== 'POST') return res.status(405).json({ error: 'method_not_allowed' });
   try {
-    if (!authorised(req)) return res.status(401).json({ error: 'unauthorized' });
+    if (!authorised(req)) {
+      console.error('video_worker_unauthorized');
+      return res.status(401).json({ error: 'unauthorized' });
+    }
     const result = await runOne(env('VIDEO_AGENT_ACCESS'), mediaEnv);
     return res.status(result.ok ? 200 : 202).json(result);
   } catch (error) {
+    console.error('video_worker_failed', safeErrorCode(error instanceof Error ? error.message : String(error)));
     return res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
   }
 }

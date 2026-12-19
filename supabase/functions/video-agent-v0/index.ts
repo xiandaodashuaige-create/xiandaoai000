@@ -5,7 +5,18 @@ const PUBLIC_KEY = "sb_publishable_41p3q4WMtJH85KjAPu06fw_JY3UO8XQ";
 const INPUT_BUCKET = "video-agent-inputs";
 const RESULT_BUCKET = "video-agent-results";
 const EXPECTED_DIGEST = Deno.env.get("VIDEO_AGENT_ACCESS_DIGEST") ?? "";
-const CLOUD_WORKER_URL = "https://www.xiandaoai.com/api/video-worker";
+// #3808: www.xiandaoai.com now sits behind Tencent EdgeOne, which answers
+// server-to-server POSTs to /api/video-worker with an nginx 404, so the worker
+// was never woken. Call the Vercel deployment host directly (override by env).
+const CLOUD_WORKER_URL = Deno.env.get("CLOUD_WORKER_URL") ?? "https://xiandaoai000.vercel.app/api/video-worker";
+function kickCloudWorker(access: string, source: string, jobId: unknown) {
+  EdgeRuntime.waitUntil(fetch(CLOUD_WORKER_URL, {
+    method: "POST", headers: { "Content-Type": "application/json", "x-video-access": access },
+    body: JSON.stringify({ source, job_id: jobId }),
+  }).then((response) => {
+    if (!response.ok) console.error("cloud_worker_trigger_rejected", source, response.status);
+  }).catch((error) => console.error("cloud_worker_trigger_failed", source, errMsg(error))));
+}
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -189,10 +200,7 @@ Deno.serve(async (req: Request) => {
       });
       if (error) return json({ error: errMsg(error) }, 500);
       if (data?.execution_target === "cloud") {
-        EdgeRuntime.waitUntil(fetch(CLOUD_WORKER_URL, {
-          method: "POST", headers: { "Content-Type": "application/json", "x-video-access": access },
-          body: JSON.stringify({ source: "provider_submit_job", job_id: data.id }),
-        }).catch((error) => console.error("cloud_worker_trigger_failed", errMsg(error))));
+        kickCloudWorker(access, "provider_submit_job", data.id);
       }
       return json({ ok: true, job: data });
     }
@@ -231,10 +239,7 @@ Deno.serve(async (req: Request) => {
       });
       if (error) return json({ error: errMsg(error) }, 500);
       if (data?.execution_target === "cloud") {
-        EdgeRuntime.waitUntil(fetch(CLOUD_WORKER_URL, {
-          method: "POST", headers: { "Content-Type": "application/json", "x-video-access": access },
-          body: JSON.stringify({ source: "provider_create_revision", job_id: data.id }),
-        }).catch((error) => console.error("cloud_worker_trigger_failed", errMsg(error))));
+        kickCloudWorker(access, "provider_create_revision", data.id);
       }
       return json({ ok: true, job: data });
     }
@@ -380,11 +385,7 @@ Deno.serve(async (req: Request) => {
       });
       if (error) return json({ error: errMsg(error) }, 500);
       if (data?.execution_target === "cloud") {
-        EdgeRuntime.waitUntil(fetch(CLOUD_WORKER_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-video-access": access },
-          body: JSON.stringify({ source: "submit_job", job_id: data.id }),
-        }).catch((error) => console.error("cloud_worker_trigger_failed", errMsg(error))));
+        kickCloudWorker(access, "submit_job", data.id);
       }
       return json({ ok: true, job: data });
     }
@@ -398,11 +399,7 @@ Deno.serve(async (req: Request) => {
       });
       if (error) return json({ error: errMsg(error) }, 500);
       if (data?.execution_target === "cloud") {
-        EdgeRuntime.waitUntil(fetch(CLOUD_WORKER_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-video-access": access },
-          body: JSON.stringify({ source: "create_revision", job_id: data.id }),
-        }).catch((error) => console.error("cloud_worker_trigger_failed", errMsg(error))));
+        kickCloudWorker(access, "create_revision", data.id);
       }
       return json({ ok: true, job: data });
     }
@@ -416,11 +413,7 @@ Deno.serve(async (req: Request) => {
       });
       if (error) return json({ error: errMsg(error) }, 500);
       if (data?.execution_target === "cloud") {
-        EdgeRuntime.waitUntil(fetch(CLOUD_WORKER_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-video-access": access },
-          body: JSON.stringify({ source: "retry_failed_job", job_id: data.id }),
-        }).catch((error) => console.error("cloud_worker_trigger_failed", errMsg(error))));
+        kickCloudWorker(access, "retry_failed_job", data.id);
       }
       return json({ ok: true, job: data });
     }
