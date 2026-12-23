@@ -11,6 +11,11 @@ export default async function handler(req, res) {
   const u = new URL(req.url, 'http://local').searchParams;
   const id = u.get('id') ?? '';
   if (process.env.VERCEL_ENV !== 'preview' || !Object.hasOwn(JOBS, id)) return res.status(404).json({ ok: false });
+  if (u.get('op') === 'probe') {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify({ model: 'gemini-omni-1.2-flash', input: 'A cup of tea on a table.', response_format: { type: 'video', aspect_ratio: '9:16', resolution: '720p', duration: '3s' } }) });
+    const j = await r.json().catch(() => ({}));
+    return res.status(200).json({ status: r.status, error: j.error ?? null });
+  }
   if (u.get('op') !== 'start' && !memo[id]) return res.status(409).json({ reason: 'NOT_IN_MEMORY' });
   if (!memo[id]) {
     const started = Date.now();
