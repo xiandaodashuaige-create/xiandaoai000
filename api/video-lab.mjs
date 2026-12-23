@@ -13,8 +13,9 @@ export default async function handler(req, res) {
   const id = u.get('id') ?? '';
   if (process.env.VERCEL_ENV !== 'preview' || !Object.hasOwn(JOBS, id)) return res.status(404).json({ ok: false });
   if (u.get('op') === 'plan') {
-    const t = Date.now();
-    try { const plan = await makePlan({ brief: JOBS[id] }); return res.status(200).json({ seconds: (Date.now() - t) / 1000, plan }); } catch (error) { return res.status(200).json({ seconds: (Date.now() - t) / 1000, error: error.message }); }
+    const key = `plan${u.get('k') ?? ''}`; const t = Date.now();
+    memo[key] ??= makePlan({ brief: JOBS[id] }).then((plan) => ({ seconds: (Date.now() - t) / 1000, plan }), (error) => ({ seconds: (Date.now() - t) / 1000, error: error.message }));
+    return res.status(200).json(await Promise.race([memo[key], new Promise((r) => setTimeout(() => r({ pending: true }), 48_000))]));
   }
   if (u.get('op') === 'clip') {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(u.get('iid'))}`, { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY } });
