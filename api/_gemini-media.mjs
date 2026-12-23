@@ -12,8 +12,8 @@ export const geminiConfigured = (env = process.env) => Boolean(env.GEMINI_API_KE
 // because it can echo prompts or account details.
 export function geminiErrorCode(status, message = '') {
   if (/prohibited content|safety|blocked/i.test(message)) return 'gemini_content_blocked';
-  if (/billing|payment|prepay|credit/i.test(message)) return 'gemini_billing';
-  if (status === 429) return 'gemini_rate_limited';
+  if (status === 429) return /per\s*day|perday|daily/i.test(message) ? 'gemini_daily_limit' : 'gemini_rate_limited';
+  if (status !== 400 && /billing|payment|prepay|credit/i.test(message)) return 'gemini_billing';
   if (status === 401 || status === 403) return 'gemini_key_rejected';
   if (status >= 500) return 'gemini_unavailable';
   return `gemini_http_${status}`;
@@ -34,7 +34,7 @@ async function call(path, body, { env = process.env, fetcher = fetch, timeoutMs 
     throw new Error('gemini_result_unknown');
   }
   const json = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(geminiErrorCode(response.status, json.error?.message));
+  if (!response.ok) throw new Error(geminiErrorCode(response.status, `${json.error?.message ?? ''} ${JSON.stringify(json.error?.details ?? '')}`));
   return json;
 }
 
