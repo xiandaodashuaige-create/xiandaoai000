@@ -4,6 +4,8 @@ import { makePlan } from './_viral-plan.mjs';
 import { inspectRender } from './_cloud-video.mjs';
 export const config = { maxDuration: 800 };
 const JOBS = {
+  facial: '【本次制作需求】\n【视频需求单】\n产品/服务：面部护理\n门店：安心美容\n目标市场：马来西亚\n目标人群：25 到 45 岁附近的上班族妈妈\n语言：普通话\n主打：安静私密，做完人很放松\n不能出现：不要放价格\n结尾行动：WhatsApp 预约',
+  lulian: '【本次制作需求】\n【视频需求单】\n产品/服务：鹿联AI广告员工：帮马来西亚美容院老板写广告、投放、接WhatsApp咨询，老板专心做服务\n语言：普通话\n开头：挑战帮每个城市一位美容院老板：广告我来负责，你只管做好服务\n结尾行动：WhatsApp 咨询，免费广告体检\n不能出现：不要价格；不要出现预算、地区等投放设置',
   lash: '【本次制作需求】\n【视频需求单】\n产品/服务：美睫（睫毛嫁接）\n门店：轻羽美睫\n需求背景：想让附近上班的女生来做美睫\n目标市场：马来西亚\n目标人群：附近上班的女生，25 到 35 岁\n语言：普通话\n主打：自然不压眼，上班也合适\n不能出现：不要放价格；不要承诺效果\n结尾行动：WhatsApp 预约',
 };
 const memo = (globalThis.__full ??= {});
@@ -13,7 +15,7 @@ export default async function handler(req, res) {
   const id = u.get('id') ?? '';
   if (process.env.VERCEL_ENV !== 'preview' || !Object.hasOwn(JOBS, id)) return res.status(404).json({ ok: false });
   if (u.get('op') === 'plan') {
-    const key = `plan${u.get('k') ?? ''}`; const t = Date.now();
+    const key = `plan${id}${u.get('k') ?? ''}`; const t = Date.now();
     memo[key] ??= makePlan({ brief: JOBS[id] }).then((plan) => ({ seconds: (Date.now() - t) / 1000, plan }), (error) => ({ seconds: (Date.now() - t) / 1000, error: error.message }));
     return res.status(200).json(await Promise.race([memo[key], new Promise((r) => setTimeout(() => r({ pending: true }), 48_000))]));
   }
