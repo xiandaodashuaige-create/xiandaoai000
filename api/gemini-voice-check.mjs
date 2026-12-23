@@ -113,7 +113,17 @@ async function music() {
   return { mime: part?.inlineData.mimeType, usage: r.usageMetadata, data: part?.inlineData.data };
 }
 
+async function tts() {
+  const r = await google(`/models/${plan.models.tts}:generateContent`, {
+    contents: [{ parts: [{ text: plan.tts }] }],
+    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } } },
+  });
+  const part = r.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+  return { mime: part?.inlineData.mimeType, data: part?.inlineData.data };
+}
+
 const OPS = {
+  tts,
   models: async () => ({ names: (await google('/models?pageSize=1000')).models.map((m) => m.name.slice(7)).filter((n) => /omni|lyria|tts|veo|3\.8|gemini-4/.test(n)) }),
   file: async (u) => ({ data: (await stored(u.get('id'))).toString('base64') }),
   breakdown: (u) => breakdown(u.get('who') === 'gpt' ? 'gpt' : 'gemini', u.get('id') || 'ref'),
