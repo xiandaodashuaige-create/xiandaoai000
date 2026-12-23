@@ -13,7 +13,7 @@ export const secondsFor = (line) => Math.min(10, Math.max(4, Math.ceil(plain(lin
 const CONTACT = /whats\s*app|私信|发消息给|發消息給|联系我|聯繫我|加我|点(?:下方|下面|击)|點(?:下方|下面|擊)/iu;
 const PROMISE = /保证|保證|百分百|100\s*%|稳赚|穩賺|必爆|全自动|全自動|一键|一鍵/u;
 // Fine when the customer's own brief says them, invented pressure or hype otherwise.
-const HYPE = /名额有限|名額有限|先到先得|限时|限時|最后\d*[天位个個]|爆款|全网|全網|第一|最好|完全不|彻底|徹底|神器|优选|優選|首选|首選|顶级|頂級/gu;
+const HYPE = /名额有限|名額有限|先到先得|限时|限時|最后\d*[天位个個]|爆款|全网|全網|第一|最好|完全不|彻底|徹底|神器|优选|優選|首选|首選|顶级|頂級|水润|水潤|透亮|根根分明|香气|香氣/gu;
 const digits = (text) => String(text ?? '').match(/\d+(?:\.\d+)?/gu) ?? [];
 const VISUALS = new Set(['presenter', 'broll', 'card', 'chat']);
 
@@ -126,7 +126,7 @@ Rules:
 - big only splits the words being spoken into two parts; it never adds other words. Break it where a person would pause, never inside a word. Use it on about half the beats.
 - card and chat draw an app screen: only for software. A shop or service shows real process, details and results in broll.
 - Never ask the viewer to message, click, add or contact inside segments. That belongs only in cta.spoken (at most 24 characters).
-- Use only facts, prices and numbers in the brief: never invent a technique, material, benefit, time saving, service style or offer. Feelings and everyday situations are fine. No guarantees. No question marks in on-screen words. No platform logos.
+- Use only facts, prices and numbers in the brief: never invent a technique, material, benefit, time saving, service style or offer. Feelings and everyday situations are fine; a visible result (glowing skin, separated lashes) is a claim, so leave it out unless the brief says it. No guarantees. No question marks in on-screen words. No platform logos.
 - Respect every "must not appear" item in the brief. People, shops and clothing must fit the target market.
 - A reference breakdown, if present, gives METHOD only (hook type, order, pace). Never copy its words, numbers or people.`;
 
