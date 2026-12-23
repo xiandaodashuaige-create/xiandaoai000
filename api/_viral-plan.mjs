@@ -134,6 +134,42 @@ Rules:
 // A second reader: the writer is a poor judge of what it made up.
 const REVIEW = `You check an ad before money is spent. List only INVENTED FACTS: a technique, material, ingredient, number, duration, time or money saving, certificate, customer count, facility (such as a separate room), service promise, free offer, measurable result, or a first-person story of having been a customer ("I had it done", "mine feel natural") that the BRIEF does not state and that a customer could later hold the shop to. Do NOT list: rewording or emphasis of something in the brief, saying who it is for when the brief names that audience, feelings, everyday situations, the audience's problem, or how the generic service is normally done. An empty list is the usual answer. JSON only: {"unsupported":[{"text":string,"why":string}]}`;
 
+/** Repairs what needs no judgement, so a slip never costs another model call. */
+export function tidyPlan(plan) {
+  if (!Array.isArray(plan?.segments)) return plan;
+  const shown = new Set();
+  let last = null;
+  for (const segment of plan.segments) {
+    if (!Array.isArray(segment?.beats)) continue;
+    const edges = wordEdges(segment.line, plan.brand?.name);
+    let at = 0;
+    segment.beats = segment.beats.flatMap((beat) => {
+      const start = at;
+      const end = start + plain(beat?.text).length;
+      at = end;
+      if (end - start <= 12) return [beat];
+      const middle = edges.filter((edge) => edge - start >= 3 && end - edge >= 3 && edge - start <= 12 && end - edge <= 12)
+        .sort((a, b) => Math.abs(a - (start + end) / 2) - Math.abs(b - (start + end) / 2))[0];
+      if (middle === undefined) return [beat];
+      const text = plain(beat.text);
+      return [{ ...beat, text: text.slice(0, middle - start), big: null }, { ...beat, text: text.slice(middle - start), big: null }];
+    });
+    for (const beat of segment.beats) {
+      if (beat?.big && plain([beat.big].flat().join('')) !== plain(beat.text)) beat.big = null;
+      const id = beat?.visual?.kind === 'broll' ? beat.visual.id : null;
+      if (id && id !== last && shown.has(id)) beat.visual = { kind: 'presenter' };
+      last = beat?.visual?.kind === 'broll' ? beat.visual.id : null;
+      if (last) shown.add(last);
+    }
+  }
+  // An unused scene would be shot and paid for without ever being shown.
+  const used = new Set(plan.segments.flatMap((segment) => (segment?.beats ?? []).map((beat) => beat?.visual?.id)));
+  if (plan.broll && Object.keys(plan.broll).filter((id) => used.has(id)).length >= 3) {
+    plan.broll = Object.fromEntries(Object.entries(plan.broll).filter(([id]) => used.has(id)));
+  }
+  return plan;
+}
+
 export async function makePlan({ brief, reference = null }, options = {}) {
   const ask = options.ask ?? askJson;
   const text = String(brief).slice(0, 6000);
@@ -146,13 +182,16 @@ export async function makePlan({ brief, reference = null }, options = {}) {
     const { unsupported } = await ask({ prompt: `${REVIEW}\n\nBRIEF:\n${text}\n\nAD:\n${JSON.stringify(shown)}` }, options);
     return (Array.isArray(unsupported) ? unsupported : []).map((item) => `not supported by the brief, remove or rephrase: "${item.text}"`);
   };
-  let plan = alignBeats(await ask({ prompt: base }, options));
-  let problems = await check(plan);
+  const read = async (prompt) => { const plan = tidyPlan(alignBeats(await ask({ prompt }, options))); return { plan, problems: await check(plan) }; };
+  // Writing drafts side by side takes as long as one, and one of them usually passes.
+  const drafts = await Promise.allSettled(Array.from({ length: options.drafts ?? 1 }, () => read(base)));
+  const written = drafts.flatMap((draft) => (draft.status === 'fulfilled' ? [draft.value] : []));
+  if (!written.length) throw drafts[0].reason;
+  let { plan, problems } = written.sort((a, b) => a.problems.length - b.problems.length)[0];
   const seen = new Set();
   for (let repair = 0; problems.length && repair < 3; repair += 1) {
     problems.forEach((problem) => seen.add(problem));
-    plan = alignBeats(await ask({ prompt: `${base}\n\nYour previous plan:\n${JSON.stringify(plan)}\n\nFix every problem below, do not bring back an earlier one, keep the rest, and return the whole plan:\n- ${[...seen].join('\n- ')}` }, options));
-    problems = await check(plan);
+    ({ plan, problems } = await read(`${base}\n\nYour previous plan:\n${JSON.stringify(plan)}\n\nFix every problem below, do not bring back an earlier one, keep the rest, and return the whole plan:\n- ${[...seen].join('\n- ')}`));
   }
   if (problems.length) throw new Error(`viral_plan_invalid:${problems.slice(0, 4).join('|')}`);
   return plan;

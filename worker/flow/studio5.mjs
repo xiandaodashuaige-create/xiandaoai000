@@ -6,10 +6,11 @@
 // FLOW_RUNNER_DIR points at the local flow-runner folder.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { beatTimes, makePlan, plain } from '../../api/_viral-plan.mjs';
+import { beatTimes, makePlan, plain, planProblems } from '../../api/_viral-plan.mjs';
 import { composeAd, run as ffmpeg } from '../../api/_viral-compose.mjs';
 
 const GOOD_ENOUGH = 0.85;
@@ -134,10 +135,17 @@ export function localTools(runner, { customer, market }) {
   const skipped = new Map();
   return {
     async ask({ prompt }) {
-      const { code, stdout, stderr } = await command('claude', ['-p', '--output-format', 'text'], { input: prompt, timeoutMs: 300_000, shell: process.platform === 'win32' });
-      const json = stdout.match(/\{[\s\S]*\}/);
-      if (code !== 0 || !json) throw new Error(`flow_plan_writer_failed:${stderr.slice(-200)}`);
-      return JSON.parse(json[0]);
+      // An empty folder and no connectors: the writer needs the brief, not a
+      // project to read. An older claude without these options gets a plain call.
+      const cwd = path.join(os.tmpdir(), 'studio5-writer');
+      await mkdir(cwd, { recursive: true });
+      let last;
+      for (const lean of [['--strict-mcp-config', '--no-session-persistence', '--model', 'sonnet'], []]) {
+        last = await command('claude', ['-p', '--output-format', 'text', ...lean], { input: prompt, cwd, timeoutMs: 180_000, shell: process.platform === 'win32' });
+        const json = last.stdout.match(/\{[\s\S]*\}/);
+        if (last.code === 0 && json) { try { return JSON.parse(json[0]); } catch { /* ask the plain way */ } }
+      }
+      throw new Error(`flow_plan_writer_failed:${(last.stderr || last.stdout).slice(-200)}`);
     },
     async shoot(prompt, folder, { maxPoints, chatUrl, owner: chatOwner } = {}) {
       if (!accounts.length) accounts.push(...list((await readJson(path.join(runner, 'config.json'), {})).flowEmail));
@@ -213,6 +221,14 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
   await mkdir(output, { recursive: true });
   const at = (...parts) => path.join(output, ...parts);
   const manifest = { mode: 'v5', startedAt: new Date().toISOString(), steps: [], notes: [] };
+  // Where the time went, so slow steps are found by numbers and not by guessing.
+  const timed = async (name, work) => {
+    const from = Date.now();
+    try { return await work(); } finally {
+      (manifest.timing ??= {})[name] = (manifest.timing[name] ?? 0) + Math.round((Date.now() - from) / 1000);
+      await writeFile(at('progress.json'), JSON.stringify({ now: name, timing: manifest.timing, steps: manifest.steps })).catch(() => {});
+    }
+  };
   const finish = async (more) => {
     Object.assign(manifest, more, { finishedAt: new Date().toISOString() });
     manifest.totalPoints = manifest.steps.reduce((sum, step) => sum + step.points, 0);
@@ -232,7 +248,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let code;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       if (manifest.steps.reduce((sum, step) => sum + step.points, 0) + POINTS[tier] > (Number(job.maxPoints) || 200)) throw new Error('flow_points_limit');
-      const result = await tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl, owner });
+      const result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl, owner }));
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
       const empty = code ? outOfPoints(result) : null;
@@ -269,14 +285,27 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
   try {
     let plan = await readJson(at('plan.json'), null);
     if (!plan) {
-      log('开始 写分镜');
-      plan = await makePlan({ brief: job.brief, reference: job.reference ?? null }, { ask: tools.ask, maxLineChars: MAX_LINE });
+      // A storyboard that was already approved is filmed as it is.
+      const problems = job.plan ? planProblems(job.plan, job.brief, MAX_LINE) : [];
+      if (problems.length) throw new Error(`flow_given_plan_invalid:${problems.slice(0, 4).join('|')}`);
+      if (!job.plan) log('开始 写分镜');
+      plan = job.plan ?? await timed('plan', () => makePlan({ brief: job.brief, reference: job.reference ?? null }, { ask: tools.ask, maxLineChars: MAX_LINE, drafts: 2 }));
       await writeFile(at('plan.json'), JSON.stringify(plan, null, 2));
     }
     // Free local steps first, so a fault there never wastes Flow points.
     const music = await tools.music();
     const ctaFile = at('cta.wav');
-    if (!(await exists(ctaFile))) await tools.voice(plan.cta.spoken, ctaFile);
+    if (!(await exists(ctaFile))) {
+      // The same closing line in the same voice is only ever made once.
+      const kept = path.join(output, '..', '_voice', `${createHash('sha256').update(`${job.market ?? 'MY'}|${plan.cta.spoken}`).digest('hex').slice(0, 24)}.wav`);
+      if (!(await exists(kept))) {
+        log('开始 配音');
+        await mkdir(path.dirname(kept), { recursive: true });
+        await timed('voice', () => tools.voice(plan.cta.spoken, `${kept}.part.wav`));
+        await rename(`${kept}.part.wav`, kept);
+      }
+      await copyFile(kept, ctaFile);
+    }
     const cta = { file: ctaFile, seconds: (await heard(ctaFile, 'cta')).at(-1)?.end ?? await secondsOf(ctaFile) };
 
     // One conversation, extended line by line, keeps one person on screen.
@@ -345,7 +374,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     try { coverFile = (await clip('C1', coverText(plan))).file; } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(error.message); }
 
     log('开始 剪辑');
-    const ad = await composeAd({ plan, takes, broll, coverFile, cta, music, workdir: output });
+    const ad = await timed('edit', () => composeAd({ plan, takes, broll, coverFile, cta, music, workdir: output }));
     return await finish({ status: 'DONE', deliverable: ad.file, cover: ad.coverFile, seconds: ad.seconds, cuts: ad.cuts, voiceScores: takes.map((take) => take.score) });
   } catch (error) {
     return finish({ status: 'FAILED', error: String(error.message).slice(0, 600) });

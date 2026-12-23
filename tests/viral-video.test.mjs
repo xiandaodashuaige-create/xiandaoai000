@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateShot, geminiErrorCode, speak } from '../api/_gemini-media.mjs';
-import { alignBeats, wordEdges, beatTimes, makePlan, planProblems, presenterPrompt, secondsFor, speechProblem } from '../api/_viral-plan.mjs';
+import { tidyPlan, alignBeats, wordEdges, beatTimes, makePlan, planProblems, presenterPrompt, secondsFor, speechProblem } from '../api/_viral-plan.mjs';
 import sharp from 'sharp';
 import { assText, buildTimeline, cutOut, createSheet } from '../api/_viral-compose.mjs';
 import { createLedger, fullVideoEnabled, renderFullVideo } from '../api/_viral-video.mjs';
@@ -254,4 +254,21 @@ test('a shorter spoken line can be required', () => {
   const longest = Math.max(...plan().segments.map((segment) => segment.line.replace(/[^\p{L}\p{N}]/gu, '').length));
   assert.deepEqual(planProblems(plan(), '', longest).filter((item) => /\.line/.test(item)), []);
   assert.ok(planProblems(plan(), '', longest - 1).some((item) => /\.line/.test(item)));
+});
+
+test('slips that need no judgement are fixed without asking the writer again', async () => {
+  const P = () => ({ kind: 'presenter' });
+  const line = '上班族姐妹，早上化眼妆总是手忙脚乱，别再硬撑了。';
+  const scene = (id) => ({ kind: 'broll', id });
+  const fixed = tidyPlan({ brand: { name: 'x' }, broll: { b1: 'a', b2: 'b', b3: 'c', b4: 'never used' }, segments: [
+    { line, beats: [{ text: '上班族姐妹早上化眼妆总是手忙脚乱', big: ['wrong', 'words'], visual: scene('b1') }, { text: '别再硬撑了', big: ['乱', '写'], visual: P() }] },
+    { line: '一二三', beats: [{ text: '一二三', visual: scene('b1') }] },
+    { line: '四五六', beats: [{ text: '四五六', visual: scene('b2') }] },
+    { line: '七八九', beats: [{ text: '七八九', visual: scene('b3') }] },
+  ] });
+  const beats = fixed.segments[0].beats;
+  assert.equal(beats.map((beat) => beat.text).join(''), '上班族姐妹早上化眼妆总是手忙脚乱别再硬撑了');
+  assert.ok(beats.every((beat) => beat.text.length <= 12 && !beat.big));
+  assert.equal(fixed.segments[1].beats[0].visual.kind, 'presenter');
+  assert.deepEqual(Object.keys(fixed.broll), ['b1', 'b2', 'b3']);
 });

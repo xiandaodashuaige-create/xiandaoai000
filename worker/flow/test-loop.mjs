@@ -3,7 +3,8 @@
 // each time test-request.json names a new run, and stops by itself.
 //   node worker/flow/test-loop.mjs <output folder>
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -27,28 +28,35 @@ export function decide(request, { finished, spent, runs, hours }) {
 }
 
 /** One line Claude can read from afar: no accounts, no paths. */
-export function statusLine(state, { run, spent, manifest, now = new Date() }) {
+export function statusLine(state, { run, spent, manifest, note, now = new Date() }) {
   const steps = manifest?.steps ?? [];
-  const last = String(steps.at(-1)?.step ?? steps.at(-1)?.name ?? '').replace(/[^\w-]/g, '').slice(0, 40);
+  const last = String(manifest?.now ?? steps.at(-1)?.step ?? steps.at(-1)?.name ?? '').replace(/[^\w-]/g, '').slice(0, 40);
+  // Free text may quote a page or a path; accounts and folders stay on the computer.
+  const clean = (text) => String(text ?? '').replace(/\S+@\S+/g, '<mail>').replace(/[A-Za-z]:[\\/][^\s'"]*/g, '<path>').replace(/[\s|]+/g, ' ').slice(0, 500);
+  const timing = Object.entries(manifest?.timing ?? {}).map(([name, seconds]) => `${name}:${seconds}s`).join(',');
   return [now.toISOString(), state, run ? `run=${run}` : '', `points=${spent}/${LIMITS.points}`,
-    manifest?.status ? `status=${manifest.status}` : '', steps.length ? `steps=${steps.length}` : '', last ? `last=${last}` : ''].filter(Boolean).join(' | ');
+    manifest?.status ? `status=${manifest.status}` : '', steps.length ? `steps=${steps.length}` : '', last ? `last=${last}` : '',
+    timing ? `time=${timing}` : '', manifest?.error ? `error=${clean(manifest.error)}` : '', note ? `note=${clean(note)}` : ''].filter(Boolean).join(' | ');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const root = path.resolve(process.argv[2] ?? 'studio5-output');
   const repo = path.join(HERE, '..', '..');
-  const started = Date.now();
-  const tried = new Set();
+  // A newer copy of this file takes over from the running one, limits included.
+  const self = fileURLToPath(import.meta.url);
+  const source = readFileSync(self, 'utf8');
+  const carried = (() => { try { return JSON.parse(process.env.STUDIO5_LOOP_STATE); } catch { return {}; } })();
+  const started = carried.started ?? Date.now();
+  const tried = new Set(carried.tried ?? []);
   const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
   const say = (text) => console.log(`${new Date().toLocaleTimeString()} ${text}`);
-  const show = (program, args) => spawnSync(program, args, { cwd: repo, stdio: 'inherit', windowsHide: true }).status;
   const otherRun = () => process.platform === 'win32' && Number(spawnSync('powershell', ['-NoProfile', '-Command',
     "@(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like '*studio5.mjs*' }).Count"], { encoding: 'utf8', windowsHide: true }).stdout) > 0;
   // Best effort: a failed report must never stop the shoot.
   let known = false;
-  const report = (state, run) => {
+  const report = (state, run, note) => {
     const spent = spentIn(root);
-    const notes = statusLine(state, { run, spent, manifest: run ? read(path.join(root, run, 'manifest.json')) : null });
+    const notes = statusLine(state, { run, spent, note, manifest: run ? read(path.join(root, run, 'manifest.json')) ?? read(path.join(root, run, 'progress.json')) : null });
     const gh = (...args) => spawnSync('gh', ['release', ...args, '-R', REPO], { windowsHide: true, timeout: 60_000 }).status === 0;
     known ||= gh('view', 'studio5-status') || gh('create', 'studio5-status', '--draft', '--title', 'studio5 internal test status', '--notes', notes);
     if (known) gh('edit', 'studio5-status', '--notes', notes);
@@ -60,11 +68,36 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     child.on('error', () => end(1));
     child.on('close', end);
   });
+  // The file host is not always reachable from here; the API is, so files that
+  // will not upload travel as loose objects of the private repository.
+  const deliver = (run, files) => {
+    const tag = `studio5-${run}`;
+    const gh = (args, minutes = 1) => spawnSync('gh', args, { windowsHide: true, timeout: minutes * 60_000, encoding: 'utf8', maxBuffer: 1 << 26 });
+    if (gh(['release', 'view', tag, '-R', REPO]).status !== 0) gh(['release', 'create', tag, '--draft', '--title', `studio5 internal test ${run}`, '--notes', 'Internal test, do not publish', '-R', REPO]);
+    const sent = [];
+    const lost = [];
+    for (const file of files) {
+      const name = path.basename(file);
+      if (gh(['release', 'upload', tag, file, '--clobber', '-R', REPO], 3).status === 0) { sent.push(name); continue; }
+      const body = path.join(os.tmpdir(), `studio5-${name}.json`);
+      writeFileSync(body, JSON.stringify({ content: readFileSync(file).toString('base64'), encoding: 'base64' }));
+      const blob = gh(['api', `repos/${REPO}/git/blobs`, '--input', body, '--jq', '.sha'], 10);
+      const sha = String(blob.stdout ?? '').trim();
+      if (blob.status === 0 && /^[0-9a-f]{40}$/.test(sha)) sent.push(`${name}=${sha}`); else lost.push(`${name}: ${String(blob.stderr || blob.error?.message || 'timeout').slice(-120)}`);
+    }
+    return [`files=${sent.join(',')}`, ...(lost.length ? [`lost=${lost.join('; ')}`] : [])].join(' ');
+  };
   report('started');
   let waiting = '';
   let lastReport = Date.now();
   for (;;) {
-    spawnSync('git', ['pull', '--ff-only', '--quiet'], { cwd: repo, windowsHide: true });
+    spawnSync('git', ['pull', '--ff-only', '--quiet'], { cwd: repo, windowsHide: true, timeout: 120_000 });
+    if (readFileSync(self, 'utf8') !== source) {
+      say('程序有更新，自动换成新版');
+      const state = JSON.stringify({ started, tried: [...tried] });
+      process.exitCode = spawnSync(process.execPath, [self, ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, STUDIO5_LOOP_STATE: state } }).status ?? 1;
+      break;
+    }
     const next = decide(read(path.join(HERE, 'test-request.json')), {
       finished: (name) => tried.has(name) || read(path.join(root, name, 'manifest.json'))?.status === 'DONE',
       spent: spentIn(root), runs: tried.size, hours: (Date.now() - started) / 3_600_000,
@@ -79,10 +112,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const output = path.join(root, next.run);
     const code = await shoot([path.join(HERE, 'studio5.mjs'), path.join(HERE, 'examples', `${next.brief}.json`), output], next.run);
     report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run);
-    const tag = `studio5-${next.run}`;
-    const files = ['manifest.json', 'plan.json', ...(code === 0 ? ['final.mp4', 'cover.jpg'] : [])].map((name) => path.join(output, name)).filter(existsSync);
-    if (spawnSync('gh', ['release', 'view', tag, '-R', REPO], { windowsHide: true }).status !== 0) show('gh', ['release', 'create', tag, '--draft', '--title', `studio5 internal test ${next.run}`, '--notes', 'Internal test, do not publish', '-R', REPO]);
-    if (files.length) show('gh', ['release', 'upload', tag, ...files, '--clobber', '-R', REPO]);
+    const files = ['manifest.json', 'plan.json', ...(code === 0 ? ['final.mp4', 'cover.jpg'] : [])].map((name) => path.join(output, name)).filter((file) => existsSync(file));
+    say('正在把结果传给 Claude');
+    report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run, deliver(next.run, files));
     say(code === 0 ? `${next.run} 拍完，已传给 Claude` : `${next.run} 没拍完，已把原因传给 Claude`);
     // Signing in needs the owner; the window that started this loop handles it.
     if (code === 3) { process.exitCode = 3; break; }

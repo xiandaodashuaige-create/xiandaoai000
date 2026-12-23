@@ -45,3 +45,27 @@ test('the loop reports when it starts, shoots and fails, even if gh is broken', 
     if (check) for (const state of ['started', 'shooting', 'needs-sign-in']) assert.match(readFileSync(log, 'utf8'), new RegExp(state));
   }
 });
+test('a failed run says why, without accounts or folders', () => {
+  const line = statusLine('failed', { run: 'x', spent: 0, manifest: { status: 'FAILED', timing: { plan: 90, A1: 118 }, error: 'bad D:\\secret\\a.txt for me@x.com\nsecond | line' } });
+  assert.match(line, /time=plan:90s,A1:118s \| error=bad <path> for <mail> second line$/);
+});
+test('files still arrive when the file host is blocked, and a newer loop takes over with its limits', { skip: process.platform === 'win32' }, () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'loop-'));
+  const copy = path.join(root, 'repo', 'worker', 'flow');
+  const log = path.join(root, 'gh.log');
+  const fake = (name, body) => { writeFileSync(path.join(root, name), `#!/bin/sh\n${body}\n`); chmodSync(path.join(root, name), 0o755); };
+  execFileSync('mkdir', ['-p', copy]);
+  const loop = path.join(copy, 'test-loop.mjs');
+  execFileSync('cp', [new URL('../worker/flow/test-loop.mjs', import.meta.url).pathname, loop]);
+  writeFileSync(path.join(copy, 'test-request.json'), '{"run":"t-2","brief":"lash"}');
+  writeFileSync(path.join(copy, 'studio5.mjs'), `import fs from 'node:fs'; const out = process.argv[3]; fs.mkdirSync(out, { recursive: true });
+    for (const name of ['final.mp4', 'cover.jpg', 'plan.json']) fs.writeFileSync(out + '/' + name, name);
+    fs.writeFileSync(out + '/manifest.json', JSON.stringify({ status: 'DONE', steps: [], totalPoints: 990 }));`);
+  // The first pull brings a changed loop; it must replace the running one.
+  fake('git', `[ -f ${root}/pulled ] || { touch ${root}/pulled; echo '// newer' >> ${loop}; }`);
+  fake('gh', `echo "$@" >> ${log}\ncase "$*" in *"release upload"*) exit 1;; *git/blobs*) echo ${'a'.repeat(40)};; esac`);
+  const said = execFileSync(process.execPath, [loop, path.join(root, 'out')], { env: { ...process.env, PATH: `${root}:${process.env.PATH}` }, encoding: 'utf8', timeout: 30_000 });
+  assert.match(said, /自动换成新版/);
+  assert.match(said, /再拍会超过/); // 990 points used: the limit still holds
+  assert.match(readFileSync(log, 'utf8'), new RegExp(`final\\.mp4=${'a'.repeat(40)}`));
+});

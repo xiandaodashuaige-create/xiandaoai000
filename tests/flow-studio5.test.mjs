@@ -233,3 +233,24 @@ test('with every account empty the job stops and says when points return', async
     assert.equal(manifest.usage.flowPoints, 0);
   });
 });
+
+test('an approved storyboard is filmed as it is, and the closing voice is made only once', { timeout: 240_000 }, async () => {
+  const asked = [];
+  let voices = 0;
+  const { output, tools } = await setup({ ask: async () => { asked.push(1); return plan(); } });
+  const { voice } = tools;
+  const own = { ...tools, voice: async (...args) => { voices += 1; return voice(...args); } };
+  const first = await flowVideo({ ...job, plan: plan() }, path.join(output, 'one'), own, quiet);
+  assert.equal(first.status, 'DONE', first.error);
+  assert.ok(first.timing.A1 >= 0 && first.timing.edit >= 0);
+  assert.equal((await flowVideo({ ...job, plan: plan() }, path.join(output, 'two'), own, quiet)).status, 'DONE');
+  assert.equal(asked.length, 0);
+  assert.equal(voices, 1);
+  const broken = await flowVideo({ ...job, plan: { ...plan(), segments: [] } }, path.join(output, 'three'), own, quiet);
+  assert.match(broken.error, /flow_given_plan_invalid/);
+});
+test('the ready storyboards of the test loop pass every rule', async () => {
+  const { planProblems } = await import('../api/_viral-plan.mjs');
+  const example = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
+  assert.deepEqual(planProblems(example.plan, example.brief, 28), []);
+});
