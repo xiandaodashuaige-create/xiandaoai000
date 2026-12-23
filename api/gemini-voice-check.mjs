@@ -13,6 +13,7 @@ export const config = { maxDuration: 300 };
 const run = promisify(execFile);
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const GATEWAY = 'https://ai-gateway.vercel.sh/v1';
+let oidc; // short-lived token Vercel attaches to each request
 const memo = (globalThis.__lab ??= {});
 
 async function jsonOf(res) {
@@ -29,7 +30,7 @@ const google = (p, body) => fetch(`${API}${p}`, {
 }).then(jsonOf);
 const gateway = (p, body) => fetch(`${GATEWAY}${p}`, {
   method: 'POST',
-  headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN}`, ...(process.env.AI_GATEWAY_API_KEY ? {} : { 'ai-gateway-auth-method': 'oidc' }) },
+  headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.AI_GATEWAY_API_KEY || oidc}`, ...(process.env.AI_GATEWAY_API_KEY ? {} : { 'ai-gateway-auth-method': 'oidc' }) },
   body: JSON.stringify(body), signal: AbortSignal.timeout(280_000),
 }).then(jsonOf);
 
@@ -73,12 +74,8 @@ async function shoot(id) {
   const started = Date.now();
   const input = [];
   if (shot.from) {
-    const source = await (memo[`shot:${shot.from}`] ??= shoot(shot.from));
-    if (!source.data) throw new Error('source_shot_missing');
-    const dir = await mkdtemp(path.join(tmpdir(), 'lab-'));
-    await writeFile(`${dir}/in.mp4`, Buffer.from(source.data, 'base64'));
-    await run(ffmpegPath, ['-v', 'error', '-ss', '1', '-i', `${dir}/in.mp4`, '-frames:v', '1', '-q:v', '2', `${dir}/f.jpg`]);
-    input.push({ type: 'image', mime_type: 'image/jpeg', data: (await readFile(`${dir}/f.jpg`)).toString('base64') });
+    // Same presenter in every shot: a still committed with this branch.
+    input.push({ type: 'image', mime_type: 'image/jpeg', data: plan.images[shot.from] });
   }
   input.push({ type: 'text', text: `${shot.prompt} ${plan.style}` });
   const made = await google('/interactions', {
@@ -120,6 +117,7 @@ export default async function handler(req, res) {
   res.setHeader('cache-control', 'no-store');
   const u = new URL(req.url, 'http://local').searchParams;
   const op = u.get('op') ?? '';
+  oidc = req.headers['x-vercel-oidc-token'];
   if (process.env.VERCEL_ENV !== 'preview' || !Object.hasOwn(OPS, op)) return res.status(404).json({ ok: false });
   const key = op === 'shot' ? `shot:${u.get('id')}` : `${op}:${u.get('id')}:${u.get('who')}`;
   const part = u.get('part');

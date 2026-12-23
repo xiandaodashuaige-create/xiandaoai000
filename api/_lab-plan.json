@@ -18,6 +18,27 @@
  "breakdownPrompt": "You are a senior short-video ad director. Break down this Chinese ad video precisely so another team can reproduce its METHOD (not its content). Output one JSON object only, text values in Simplified Chinese:\n{\"duration\":number,\"hook\":{\"type\":string,\"why_it_stops_scroll\":string},\"shots\":[{\"start\":number,\"end\":number,\"role\":\"hook|pain|promise|proof|process|offer|cta\",\"framing\":string,\"camera\":string,\"visual\":string,\"onscreen_text\":string,\"text_style\":string,\"voiceover\":string}],\"pace\":{\"avg_shot_seconds\":number,\"chars_per_second\":number},\"audio\":{\"music\":string,\"voice_emotion\":string,\"sfx\":string},\"persistent_text\":string,\"selling_order\":[string],\"cta\":{\"spoken\":string,\"visual\":string},\"risks\":[string],\"copy_this\":[string],\"do_not_copy\":[string]}\nRules: one entry per real cut, including every B-roll cutaway; start/end in seconds with one decimal; transcribe voiceover and on-screen text exactly; write what you really see and hear, use an empty string when unsure.",
  "listenPrompt": "Transcribe the speech exactly as heard, in Simplified Chinese. JSON only: {\"language\":string,\"phrases\":[{\"start\":number,\"end\":number,\"text\":string}],\"mispronounced\":[string]}. Split into phrases of at most 10 characters; times in seconds with two decimals.",
  "musicPrompt": "30 second instrumental background track for a fast Chinese short-video ad: energetic, confident, punchy drums, bright synth plucks, 128 BPM, strong hit in the first second, no vocals.",
- "style": "",
- "shots": {}
+ "style": "Natural skin texture, real handheld phone look, bright tropical daylight. No subtitles, no captions, no on-screen text, no logos, no platform icons, no background music.",
+ "shots": {
+  "p1": {
+   "seconds": 8,
+   "prompt": "Photorealistic vertical phone-shot marketing video, 9:16. A confident Malaysian Chinese businesswoman in her early 30s, shoulder-length black hair, fitted cobalt-blue blazer over a white top, small wireless lapel mic. She walks straight toward the camera outside a modern Malaysian shoplot beauty salon and speaks at once, in the first instant, with strong energy, big hand gestures and a fast, punchy sales pace. She says in Mandarin Chinese, exactly: \"我挑战，每个城市只帮一位美容院老板！广告我来负责，你只管做好服务。很多店不是手艺不好，是没人知道你！\""
+  },
+  "b1": {
+   "seconds": 3,
+   "prompt": "Slow push-in inside a beautiful but completely empty small Malaysian beauty salon in the afternoon. The Malaysian Chinese owner, a woman in her 40s in a beige uniform, sits alone at the reception desk, chin on hand, sighs and looks at the quiet doorway and empty chairs. Nobody speaks."
+  },
+  "b2": {
+   "seconds": 4,
+   "prompt": "Close handheld shot in a beauty salon treatment room. A beautician in a beige uniform is applying a cream mask to a client lying down, both gloved hands covered in cream. A phone on the trolley beside her lights up and vibrates again and again; she glances at it anxiously but cannot touch it. The phone screen is turned away from camera. Nobody speaks."
+  },
+  "b3": {
+   "seconds": 4,
+   "prompt": "Lively Malaysian beauty salon in bright daylight: the glass door opens and three cheerful women customers, Chinese and Malay, walk in chatting, the smiling owner in a beige uniform greets them at the reception, other clients already waiting on the sofa. Energetic handheld tracking shot. No clear words are spoken."
+  },
+  "b4": {
+   "seconds": 3,
+   "prompt": "Close shot: a relaxed woman client after a facial treatment looks into a hand mirror and smiles happily, the beautician in a beige uniform behind her smiles too, warm bright salon. Nobody speaks."
+  }
+ }
 }
