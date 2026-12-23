@@ -9,7 +9,7 @@ import { composeAd, run } from './_viral-compose.mjs';
 export const fullVideoEnabled = (env = process.env) => String(env.GEMINI_FULL_VIDEO_ENABLED || '').toLowerCase() === 'true' && geminiConfigured(env);
 const MUSIC = '30 second instrumental background track for a fast short-video ad: energetic, confident, punchy drums, bright synth plucks, 128 BPM, strong hit in the first second, no vocals.';
 
-const LASTING = new Set(['gemini_billing', 'gemini_key_rejected', 'gemini_not_configured']);
+const LASTING = new Set(['gemini_billing', 'gemini_daily_limit', 'gemini_key_rejected', 'gemini_not_configured']);
 async function upTo(attempts, work) {
   for (let attempt = 1; ; attempt += 1) {
     try { return await work(); } catch (error) { if (attempt >= attempts || LASTING.has(error.message)) throw error; }
@@ -64,13 +64,21 @@ export async function renderFullVideo(job, _inputs, onProgress = async () => {},
   const workdir = path.join('/tmp', `video-${job.id}`, 'viral');
   await rm(workdir, { recursive: true, force: true });
   await mkdir(workdir, { recursive: true });
+  const pause = options.pause ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const ledger = createLedger(env);
   const save = async (name, data) => { const file = path.join(workdir, name); await writeFile(file, data); return file; };
 
   const shoot = async (name, request) => {
     ledger.reserve(request.seconds);
     try {
-      const shot = await api.generateShot(request, call);
+      let shot;
+      for (let wait = 0; !shot; wait += 1) {
+        // A per-minute refusal costs nothing and clears by itself.
+        try { shot = await api.generateShot(request, call); } catch (error) {
+          if (error.message !== 'gemini_rate_limited' || wait >= 3) throw error;
+          await pause(20_000 * (wait + 1));
+        }
+      }
       ledger.record({ name, seconds: request.seconds, videoTokens: shot.videoTokens, interactionId: shot.interactionId });
       return shot;
     } catch (error) {

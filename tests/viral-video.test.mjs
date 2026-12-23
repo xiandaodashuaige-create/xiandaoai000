@@ -52,6 +52,8 @@ test('failures become safe codes and are never retried here', async () => {
   assert.equal(geminiErrorCode(403, 'Your billing account has a payment or verification issue.'), 'gemini_billing');
   assert.equal(geminiErrorCode(400, 'Request blocked due to prohibited content guidelines.'), 'gemini_content_blocked');
   assert.equal(geminiErrorCode(429), 'gemini_rate_limited');
+  assert.equal(geminiErrorCode(429, 'GenerateRequestsPerDayPerProjectPerModel'), 'gemini_daily_limit');
+  assert.equal(geminiErrorCode(429, 'You exceeded your current quota, please check your plan and billing details.'), 'gemini_rate_limited');
   let calls = 0;
   await assert.rejects(generateShot({ prompt: 'p', seconds: 3 }, { env, fetcher: async () => { calls += 1; throw new Error(`socket ${KEY}`); } }), (error) => error.message === 'gemini_result_unknown');
   assert.equal(calls, 1);
@@ -194,6 +196,14 @@ test('a bad take is shot once more and then the job fails openly', async () => {
   const { api } = fakes({ listen: async ({ media }) => { if (media.type === 'audio/wav') return { text: '现在', phrases: [{ start: 0, end: 1 }] }; presenter += 1; return { language: 'cmn', text: '别的话', pinyin: '', phrases: [] }; } });
   await assert.rejects(renderFullVideo({ id: 'test-bad', brief: '' }, [], undefined, { mediaEnv: env, api }), /viral_presenter_line_not_spoken/);
   assert.equal(presenter, 2);
+});
+
+test('a per-minute limit waits and goes on; the daily limit stops at once', async () => {
+  const waits = [];
+  const limited = (code, times) => { const base = fakes(); let left = times; return { ...base.api, generateShot: async (request) => { if (left > 0) { left -= 1; throw new Error(code); } return base.api.generateShot(request); } }; };
+  await renderFullVideo({ id: 'test-minute', brief: '' }, [], undefined, { mediaEnv: env, api: limited('gemini_rate_limited', 2), pause: async (ms) => { waits.push(ms); } });
+  assert.deepEqual(waits, [20000, 40000]);
+  await assert.rejects(renderFullVideo({ id: 'test-day', brief: '' }, [], undefined, { mediaEnv: env, api: limited('gemini_daily_limit', 1), pause: async () => assert.fail('must not wait') }), /gemini_daily_limit/);
 });
 
 test('a refused scene falls back to the presenter; a billing error does not', async () => {
