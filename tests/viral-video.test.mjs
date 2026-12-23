@@ -72,6 +72,11 @@ test('a usable plan passes; each known failure is caught', () => {
   assert.match(broken((v) => { v.segments[0].line = '广'.repeat(37); }), /20 to 36/);
   assert.match(broken((v) => { v.segments[0].beats.pop(); }), /joined must equal/);
   assert.match(broken((v) => { v.cover.sub = '保证有客人'; }), /no guarantees/);
+  assert.match(broken((v) => { v.cover.badge = '名额有限'; }), /brief does not use: 名额有限/);
+  const promised = plan();
+  promised.cover.badge = '名额有限';
+  assert.deepEqual(planProblems(promised, '首批名额有限'), []);
+  assert.match(broken((v) => { v.segments[0].line = '老板们店里客人少的时候先别急着降价做活动'; }), /every line needs commas/);
   assert.match(broken((v) => { v.cover.sub = '首次 99'; }), /numbers not in the brief: 99/);
   assert.equal(broken((v) => { v.cover.sub = '首次 88'; }), '');
   assert.match(broken((v) => { v.segments[1].beats[1].visual.id = 'b9'; }), /b9 is not defined/);

@@ -48,7 +48,7 @@ const clock = (seconds) => {
   const pad = (value) => String(value).padStart(2, '0');
   return `${Math.floor(cs / 360000)}:${pad(Math.floor(cs / 6000) % 60)}:${pad(Math.floor(cs / 100) % 60)}.${pad(cs % 100)}`;
 };
-export const assText = (text) => String(text ?? '').replace(/[{}\\]/gu, '').replace(/\s*\n\s*/gu, ' ').trim().replace(/[，。！、；：,.!;:]+$/u, '');
+export const assText = (text) => String(text ?? '').replace(/[{}\\]/gu, '').replace(/\s*\n\s*/gu, ' ').trim().replace(/[，。！？、；：,.!?;:]+$/u, '');
 const units = (text) => [...String(text)].reduce((sum, char) => sum + (/[\u2e80-\uffef]/u.test(char) ? 1 : 0.56), 0);
 // libass sizes a font by its line height, so one CJK glyph is narrower than fs.
 const EM = { [BODY]: 0.69, [POSTER]: 0.86 };

@@ -12,6 +12,8 @@ export const secondsFor = (line) => Math.min(10, Math.max(4, Math.ceil(plain(lin
 // that sentence always belongs to the voice-over and the end card.
 const CONTACT = /whats\s*app|私信|发消息给|發消息給|联系我|聯繫我|加我|点(?:下方|下面|击)|點(?:下方|下面|擊)/iu;
 const PROMISE = /保证|保證|百分百|100\s*%|稳赚|穩賺|必爆|全自动|全自動|一键|一鍵/u;
+// Fine when the customer's own brief says them, invented pressure or hype otherwise.
+const HYPE = /名额有限|名額有限|先到先得|限时|限時|最后\d*[天位个個]|爆款|全网|全網|第一|最好|完全不|彻底|徹底/gu;
 const digits = (text) => String(text ?? '').match(/\d+(?:\.\d+)?/gu) ?? [];
 const VISUALS = new Set(['presenter', 'broll', 'card', 'chat']);
 
@@ -46,6 +48,7 @@ export function planProblems(plan, brief = '') {
   for (const [name, value, max] of [['cover.line1', plan?.cover?.line1, 6], ['cover.line2', plan?.cover?.line2, 6], ['cover.sub', plan?.cover?.sub, 9], ['cover.badge', plan?.cover?.badge, 6], ['cta.line1', plan?.cta?.line1, 7], ['cta.line2', plan?.cta?.line2, 7], ['topLine', plan?.topLine?.join(''), 14]]) {
     if (plain(value).length > max) problems.push(`${name}: at most ${max} characters`);
   }
+  if (segments.some((segment) => plain(segment?.line).length > 14 && !/[，。！,.!、；]/u.test(segment.line))) problems.push('segments: every line needs commas or full stops where the speaker pauses');
   if (!plan?.presenter) problems.push('presenter: required');
   if (!plan?.cover?.line1 || !plan?.cover?.line2) problems.push('cover: line1 and line2 are required');
   if (!plan?.cta?.spoken || !plan?.cta?.button) problems.push('cta: spoken and button are required');
@@ -53,6 +56,8 @@ export function planProblems(plan, brief = '') {
   const { presenter: _look, broll: _scenes, ...visible } = plan ?? {};
   const shown = JSON.stringify({ ...visible, segments: segments.map(({ line, beats }) => ({ line, beats })) });
   if (PROMISE.test(shown)) problems.push('no guarantees, one-click or fully-automatic claims');
+  const hype = [...new Set(shown.match(HYPE) ?? [])].filter((word) => !String(brief).includes(word));
+  if (hype.length) problems.push(`words the brief does not use: ${hype.join(', ')}`);
   const known = new Set(digits(brief));
   const ids = new Set(Object.keys(broll).flatMap(digits));
   const invented = digits(shown).filter((value) => !known.has(value) && !ids.has(value) && !(plan?.brand?.name ?? '').includes(value));
@@ -67,9 +72,9 @@ const PROMPT = `You are the creative director of short-video ads that stop the s
 "broll":{"b1":"English: one silent 3-second real-life scene"},
 "cta":{"spoken":string,"line1":"<=7 chars","line2":"<=7 chars","button":string,"sub":string}}
 Rules:
-- Exactly 4 segments: 1 hook as a bold challenge or the audience's sharpest pain; 2 why it hurts; 3 the offer, shown with card or chat visuals when it is software, or with process B-roll when it is a service; 4 relief. Each line has ${MIN_LINE_CHARS + 4} to ${MAX_LINE_CHARS - 2} Chinese characters without punctuation and sounds like a real person.
+- Exactly 4 segments: 1 hook as a bold challenge or the audience's sharpest pain; 2 why it hurts; 3 the offer, shown with card or chat visuals when it is software, or with process B-roll when it is a service; 4 relief. Each line has ${MIN_LINE_CHARS + 4} to ${MAX_LINE_CHARS - 2} Chinese characters without punctuation and sounds like a real person. Write normal commas and full stops into line so it can be spoken with pauses.
 - beats joined together equal the line exactly. Change the picture every beat or two: roughly half presenter, half other visuals. The first beat has at most 5 characters.
-- big only splits the words being spoken into two parts; it never adds other words. Use it on about half the beats.
+- big only splits the words being spoken into two parts; it never adds other words. Break it where a person would pause, never inside a word. Use it on about half the beats.
 - card and chat draw an app screen: only for software. A shop or service shows real process, details and results in broll.
 - Never ask the viewer to message, click, add or contact inside segments. That belongs only in cta.spoken (at most 24 characters).
 - Use only facts, prices and numbers in the brief: never invent a technique, material, benefit, time saving, service style or offer. Feelings and everyday situations are fine. No guarantees. No question marks in on-screen words. No platform logos.
