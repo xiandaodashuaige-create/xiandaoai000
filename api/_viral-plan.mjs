@@ -77,7 +77,7 @@ Rules:
 - A reference breakdown, if present, gives METHOD only (hook type, order, pace). Never copy its words, numbers or people.`;
 
 // A second reader: the writer is a poor judge of what it made up.
-const REVIEW = `You check an ad before money is spent. List every statement in the AD about the business, its method, materials, results, savings, offer or process that the BRIEF does not support. Everyday situations, feelings and plain descriptions of the audience's problem are fine. JSON only: {"unsupported":[{"text":string,"why":string}]}`;
+const REVIEW = `You check an ad before money is spent. List only INVENTED FACTS: a technique, material, ingredient, number, duration, time or money saving, certificate, customer count, service promise, free offer or measurable result that the BRIEF does not state and that a customer could later hold the shop to. Do NOT list: rewording or emphasis of something in the brief, saying who it is for when the brief names that audience, feelings, everyday situations, the audience's problem, or how the generic service is normally done. An empty list is the usual answer. JSON only: {"unsupported":[{"text":string,"why":string}]}`;
 
 export async function makePlan({ brief, reference = null }, options = {}) {
   const ask = options.ask ?? askJson;
@@ -92,8 +92,10 @@ export async function makePlan({ brief, reference = null }, options = {}) {
   };
   let plan = await ask({ prompt: base }, options);
   let problems = await check(plan);
+  const seen = new Set();
   for (let repair = 0; problems.length && repair < 3; repair += 1) {
-    plan = await ask({ prompt: `${base}\n\nYour previous plan:\n${JSON.stringify(plan)}\n\nFix every problem, keep the rest, and return the whole plan:\n- ${problems.join('\n- ')}` }, options);
+    problems.forEach((problem) => seen.add(problem));
+    plan = await ask({ prompt: `${base}\n\nYour previous plan:\n${JSON.stringify(plan)}\n\nFix every problem below, do not bring back an earlier one, keep the rest, and return the whole plan:\n- ${[...seen].join('\n- ')}` }, options);
     problems = await check(plan);
   }
   if (problems.length) throw new Error(`viral_plan_invalid:${problems.slice(0, 4).join('|')}`);

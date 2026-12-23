@@ -121,7 +121,7 @@ export async function renderFullVideo(job, _inputs, onProgress = async () => {},
     await onProgress(20, '正在拍摄主播第一段');
     const first = await takeOf(0, null);
     const still = path.join(workdir, 'presenter.jpg');
-    await (api.still ?? ((file, output) => run(['-ss', '0.6', '-i', file, '-frames:v', '1', '-q:v', '3', output], workdir)))(first.file, still);
+    await (api.still ?? ((file, output) => run(['-ss', '0.6', '-i', file, '-frames:v', '1', '-vf', 'crop=iw*0.72:ih*0.52:iw*0.14:ih*0.06', '-q:v', '3', output], workdir)))(first.file, still);
     const referenceImage = await readFile(still);
 
     await onProgress(34, '正在同时拍摄其余镜头');
