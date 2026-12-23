@@ -48,7 +48,7 @@ const clock = (seconds) => {
   const pad = (value) => String(value).padStart(2, '0');
   return `${Math.floor(cs / 360000)}:${pad(Math.floor(cs / 6000) % 60)}:${pad(Math.floor(cs / 100) % 60)}.${pad(cs % 100)}`;
 };
-export const assText = (text) => String(text ?? '').replace(/[{}\\]/gu, '').replace(/\s*\n\s*/gu, ' ').trim();
+export const assText = (text) => String(text ?? '').replace(/[{}\\]/gu, '').replace(/\s*\n\s*/gu, ' ').trim().replace(/[，。！、；：,.!;:]+$/u, '');
 const units = (text) => [...String(text)].reduce((sum, char) => sum + (/[\u2e80-\uffef]/u.test(char) ? 1 : 0.56), 0);
 // libass sizes a font by its line height, so one CJK glyph is narrower than fs.
 const EM = { [BODY]: 0.69, [POSTER]: 0.86 };
@@ -83,6 +83,7 @@ function twoLines(sheet, start, end, y, small, big, pop = true) {
 }
 
 // ---------- timeline
+const COVER_SECONDS = 1.1;
 export function buildTimeline(plan, takes, ctaSeconds) {
   const voices = [];
   const cuts = [];
@@ -98,9 +99,15 @@ export function buildTimeline(plan, takes, ctaSeconds) {
     beats.forEach((beat, order) => {
       const start = order === 0 ? (index === 0 ? 0 : offset) : at(beat.start);
       const end = order === beats.length - 1 ? at(to) : at(beat.end);
-      const visual = index === 0 && order === 0 ? { kind: 'cover' } : beat.visual;
-      cuts.push({ start, end, visual, segment: index, source: from + (start - offset) * SPEED });
-      captions.push({ start, end, text: beat.text, big: beat.big, onCard: ['card', 'chat'].includes(visual.kind), hidden: visual.kind === 'cover' });
+      const cut = { start, end, visual: beat.visual, segment: index, source: from + Math.max(0, start - offset) * SPEED };
+      const opening = index === 0 && order === 0;
+      if (opening) {
+        // The poster is a flash, not a slide: hand over to the film quickly.
+        const flip = end - COVER_SECONDS > 0.35 ? COVER_SECONDS : end;
+        cuts.push({ ...cut, end: flip, visual: { kind: 'cover' } });
+        if (flip < end) cuts.push({ ...cut, start: flip, source: from + (flip - offset) * SPEED });
+      } else cuts.push(cut);
+      captions.push({ start, end, text: beat.text, big: beat.big, onCard: ['card', 'chat'].includes(beat.visual.kind), hidden: opening });
     });
     clock_ = at(to);
   });
@@ -120,7 +127,39 @@ export function buildTimeline(plan, takes, ctaSeconds) {
 }
 
 // ---------- pictures drawn by the program
-async function coverBase(cutout, output) {
+/** Cuts the presenter out of an even backdrop, whatever shade it was shot in.
+ * Returns null when the backdrop is not even enough to trust the cut. */
+export async function cutOut(shot) {
+  const { data, info } = await sharp(shot).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const { width, height } = info;
+  const at = (x, y) => (y * width + x) * 4;
+  const samples = [];
+  for (let step = 0; step < 40; step += 1) {
+    samples.push(at(Math.floor((step / 40) * width), 6), at(4, Math.floor((step / 40) * height * 0.35)), at(width - 5, Math.floor((step / 40) * height * 0.35)));
+  }
+  const key = [0, 1, 2].map((channel) => samples.map((index) => data[index + channel]).sort((a, b) => a - b)[samples.length >> 1]);
+  const sum = key[0] + key[1] + key[2] || 1;
+  const chroma = (index) => {
+    const total = data[index] + data[index + 1] + data[index + 2] || 1;
+    return Math.hypot(data[index] / total - key[0] / sum, data[index + 1] / total - key[1] / sum);
+  };
+  if (key[1] < key[0] * 1.2 || key[1] < key[2] * 1.2) return null; // not a green backdrop
+  let removed = 0;
+  for (let index = 0; index < data.length; index += 4) {
+    const alpha = Math.max(0, Math.min(1, (chroma(index) - 0.07) / 0.07));
+    if (alpha < 0.5) removed += 1;
+    data[index + 3] = Math.round(alpha * 255);
+    data[index + 1] = Math.min(data[index + 1], Math.max(data[index], data[index + 2]) + 6); // green spill
+  }
+  const share = removed / (width * height);
+  if (share < 0.2 || share > 0.85) return null;
+  return sharp(data, { raw: { width, height, channels: 4 } }).png().toBuffer();
+}
+
+async function coverBase(shot, output) {
+  const cutout = await cutOut(shot);
+  // No clean cut-out: the full photo still makes a good poster.
+  if (!cutout) { await sharp(shot).resize(W, H, { fit: 'cover' }).modulate({ saturation: 1.15 }).png().toFile(output); return; }
   const rays = Array.from({ length: 24 }, (_, index) => {
     const point = (angle) => `${540 + 2400 * Math.cos((angle * Math.PI) / 180)},${960 + 2400 * Math.sin((angle * Math.PI) / 180)}`;
     return `<polygon points="540,960 ${point(index * 15)} ${point(index * 15 + 6)}" fill="#fff" fill-opacity=".28"/>`;
@@ -237,9 +276,9 @@ export async function composeAd({ plan, takes, broll, coverFile, cta, music, wor
   const timeline = buildTimeline(plan, takes, cta.seconds);
   const { cuts, captions, voices, ctaStart, total } = timeline;
   const at = (name) => path.join(workdir, name);
-  await run(['-ss', '1.2', '-i', coverFile, '-frames:v', '1', '-vf', 'chromakey=0x00FF00:0.23:0.08,despill=type=green,format=rgba', at('cutout.png')], workdir);
+  await run(['-ss', '1.2', '-i', coverFile, '-frames:v', '1', at('cover-shot.png')], workdir);
   await run(['-ss', '1', '-i', Object.values(broll).at(-1) ?? takes.at(-1).file, '-frames:v', '1', at('scene.png')], workdir);
-  await Promise.all([coverBase(at('cutout.png'), at('cover-base.png')), calm(at('scene.png'), at('calm.png'))]);
+  await Promise.all([coverBase(at('cover-shot.png'), at('cover-base.png')), calm(at('scene.png'), at('calm.png'))]);
 
   const files = [];
   let talking = 0;

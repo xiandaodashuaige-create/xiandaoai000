@@ -4,6 +4,7 @@ import { askJson } from './_gemini-media.mjs';
 
 export const CHARS_PER_SECOND = 4.7; // measured on real clips; longer lines get cut off
 export const MAX_LINE_CHARS = 36;
+const MIN_LINE_CHARS = 20;
 export const plain = (text) => String(text ?? '').replace(/[\s，。！？、；：,.!?;:'"“”‘’()（）·\-—…]/gu, '');
 export const secondsFor = (line) => Math.min(10, Math.max(4, Math.ceil(plain(line).length / CHARS_PER_SECOND + 0.6)));
 
@@ -17,27 +18,34 @@ const VISUALS = new Set(['presenter', 'broll', 'card', 'chat']);
 export function planProblems(plan, brief = '') {
   const problems = [];
   const segments = Array.isArray(plan?.segments) ? plan.segments : [];
-  if (segments.length < 3 || segments.length > 4) problems.push('segments: need 3 or 4');
+  if (segments.length !== 4) problems.push('segments: need exactly 4');
+  if (!['software', 'service', 'product'].includes(plan?.offerType)) problems.push('offerType: software, service or product');
+  if (!plan?.people) problems.push('people: required');
   const broll = plan?.broll && typeof plan.broll === 'object' ? plan.broll : {};
   const shots = Object.keys(broll).length;
-  if (shots < 2 || shots > 5) problems.push('broll: need 2 to 5 clips');
+  if (shots < 3 || shots > 5) problems.push('broll: need 3 to 5 clips');
   segments.forEach((segment, index) => {
     const at = `segments[${index}]`;
     const line = String(segment?.line ?? '');
     const beats = Array.isArray(segment?.beats) ? segment.beats : [];
-    if (!plain(line) || plain(line).length > MAX_LINE_CHARS) problems.push(`${at}.line: 1 to ${MAX_LINE_CHARS} characters`);
+    if (plain(line).length < MIN_LINE_CHARS || plain(line).length > MAX_LINE_CHARS) problems.push(`${at}.line: ${MIN_LINE_CHARS} to ${MAX_LINE_CHARS} characters, now ${plain(line).length}`);
     if (CONTACT.test(line)) problems.push(`${at}.line: contact requests belong in cta.spoken only`);
     if (!segment?.setting || !segment?.mood) problems.push(`${at}: setting and mood are required`);
     if (beats.map((beat) => plain(beat?.text)).join('') !== plain(line)) problems.push(`${at}.beats: texts joined must equal line`);
     for (const beat of beats) {
       const visual = beat?.visual ?? {};
       if (plain(beat?.text).length > 12) problems.push(`${at}: a beat is longer than 12 characters`);
+      if (beat?.big && plain(beat.big.join('')) !== plain(beat.text)) problems.push(`${at}: big must split the beat text itself, "${beat.text}"`);
+      if (['card', 'chat'].includes(visual.kind) && plan?.offerType !== 'software') problems.push(`${at}: card and chat are only for software, use broll`);
       if (!VISUALS.has(visual.kind)) problems.push(`${at}: unknown visual`);
       if (visual.kind === 'broll' && !broll[visual.id]) problems.push(`${at}: broll ${visual.id} is not defined`);
       if (visual.kind === 'card' && (!visual.title || !visual.lines?.length)) problems.push(`${at}: card needs title and lines`);
       if (visual.kind === 'chat' && !visual.messages?.length) problems.push(`${at}: chat needs messages`);
     }
   });
+  for (const [name, value, max] of [['cover.line1', plan?.cover?.line1, 6], ['cover.line2', plan?.cover?.line2, 6], ['cover.sub', plan?.cover?.sub, 9], ['cover.badge', plan?.cover?.badge, 6], ['cta.line1', plan?.cta?.line1, 7], ['cta.line2', plan?.cta?.line2, 7], ['topLine', plan?.topLine?.join(''), 14]]) {
+    if (plain(value).length > max) problems.push(`${name}: at most ${max} characters`);
+  }
   if (!plan?.presenter) problems.push('presenter: required');
   if (!plan?.cover?.line1 || !plan?.cover?.line2) problems.push('cover: line1 and line2 are required');
   if (!plan?.cta?.spoken || !plan?.cta?.button) problems.push('cta: spoken and button are required');
@@ -53,27 +61,40 @@ export function planProblems(plan, brief = '') {
 }
 
 const PROMPT = `You are the creative director of short-video ads that stop the scroll. Turn the brief into one shooting plan. JSON only:
-{"brand":{"name":string,"say":"pinyin without tones"},"presenter":"English: age, look, hair, exact clothes; never green","topLine":[string,string],
+{"offerType":"software|service|product","brand":{"name":string,"say":"pinyin without tones"},"people":"English: ethnicity and look of ordinary people in the target market, e.g. Malaysian Chinese and Malay women","presenter":"English: age, look, hair, exact clothes; never green","topLine":["<=6 chars","<=8 chars"],
 "cover":{"line1":"<=6 chars","line2":"<=6 chars","sub":"<=9 chars","badge":"<=6 chars"},
-"segments":[{"setting":"English: place and light","mood":"English: emotion and gestures","line":"spoken Mandarin","beats":[{"text":"part of line, <=10 chars","big":["small line","KEY WORDS"] or null,"visual":{"kind":"presenter"} or {"kind":"broll","id":"b1"} or {"kind":"card","title":string,"lines":[string]} or {"kind":"chat","messages":[{"me":boolean,"text":string}]}}]}],
+"segments":[{"setting":"English: place and light","mood":"English: emotion and gestures","line":"spoken Mandarin","beats":[{"text":"part of line, <=10 chars","big":["first part of text","KEY WORDS that end the text"] or null,"visual":{"kind":"presenter"} or {"kind":"broll","id":"b1"} or {"kind":"card","title":string,"lines":[string]} or {"kind":"chat","messages":[{"me":boolean,"text":string}]}}]}],
 "broll":{"b1":"English: one silent 3-second real-life scene"},
-"cta":{"spoken":string,"line1":string,"line2":string,"button":string,"sub":string}}
+"cta":{"spoken":string,"line1":"<=7 chars","line2":"<=7 chars","button":string,"sub":string}}
 Rules:
-- 3 or 4 segments: 1 hook as a bold challenge or the audience's sharpest pain; 2 why it hurts; 3 the offer, shown with card or chat visuals when it is software, or with process B-roll when it is a service; 4 relief. Each line is at most ${MAX_LINE_CHARS} Chinese characters and sounds like a real person.
-- beats joined together equal the line exactly. Change the picture every beat or two: roughly half presenter, half other visuals.
+- Exactly 4 segments: 1 hook as a bold challenge or the audience's sharpest pain; 2 why it hurts; 3 the offer, shown with card or chat visuals when it is software, or with process B-roll when it is a service; 4 relief. Each line has ${MIN_LINE_CHARS + 4} to ${MAX_LINE_CHARS - 2} Chinese characters without punctuation and sounds like a real person.
+- beats joined together equal the line exactly. Change the picture every beat or two: roughly half presenter, half other visuals. The first beat has at most 5 characters.
+- big only splits the words being spoken into two parts; it never adds other words. Use it on about half the beats.
+- card and chat draw an app screen: only for software. A shop or service shows real process, details and results in broll.
 - Never ask the viewer to message, click, add or contact inside segments. That belongs only in cta.spoken (at most 24 characters).
-- Use only facts, prices and numbers in the brief. No guarantees. No question marks in on-screen words. No platform logos.
+- Use only facts, prices and numbers in the brief: never invent a technique, material, benefit, time saving, service style or offer. Feelings and everyday situations are fine. No guarantees. No question marks in on-screen words. No platform logos.
 - Respect every "must not appear" item in the brief. People, shops and clothing must fit the target market.
 - A reference breakdown, if present, gives METHOD only (hook type, order, pace). Never copy its words, numbers or people.`;
 
+// A second reader: the writer is a poor judge of what it made up.
+const REVIEW = `You check an ad before money is spent. List every statement in the AD about the business, its method, materials, results, savings, offer or process that the BRIEF does not support. Everyday situations, feelings and plain descriptions of the audience's problem are fine. JSON only: {"unsupported":[{"text":string,"why":string}]}`;
+
 export async function makePlan({ brief, reference = null }, options = {}) {
   const ask = options.ask ?? askJson;
-  const base = `${PROMPT}\n\nBRIEF:\n${String(brief).slice(0, 6000)}${reference ? `\n\nREFERENCE BREAKDOWN:\n${JSON.stringify(reference).slice(0, 6000)}` : ''}`;
+  const text = String(brief).slice(0, 6000);
+  const base = `${PROMPT}\n\nBRIEF:\n${text}${reference ? `\n\nREFERENCE BREAKDOWN:\n${JSON.stringify(reference).slice(0, 6000)}` : ''}`;
+  const check = async (plan) => {
+    const problems = planProblems(plan, brief);
+    if (problems.length) return problems;
+    const shown = { topLine: plan.topLine, cover: plan.cover, lines: plan.segments.map((segment) => segment.line), cards: plan.segments.flatMap((segment) => segment.beats.map((beat) => beat.visual).filter((visual) => visual.lines || visual.messages)), cta: plan.cta };
+    const { unsupported } = await ask({ prompt: `${REVIEW}\n\nBRIEF:\n${text}\n\nAD:\n${JSON.stringify(shown)}` }, options);
+    return (Array.isArray(unsupported) ? unsupported : []).map((item) => `not supported by the brief, remove or rephrase: "${item.text}"`);
+  };
   let plan = await ask({ prompt: base }, options);
-  let problems = planProblems(plan, brief);
-  if (problems.length) {
-    plan = await ask({ prompt: `${base}\n\nYour previous plan:\n${JSON.stringify(plan)}\n\nFix every problem and return the whole plan:\n- ${problems.join('\n- ')}` }, options);
-    problems = planProblems(plan, brief);
+  let problems = await check(plan);
+  for (let repair = 0; problems.length && repair < 3; repair += 1) {
+    plan = await ask({ prompt: `${base}\n\nYour previous plan:\n${JSON.stringify(plan)}\n\nFix every problem, keep the rest, and return the whole plan:\n- ${problems.join('\n- ')}` }, options);
+    problems = await check(plan);
   }
   if (problems.length) throw new Error(`viral_plan_invalid:${problems.slice(0, 4).join('|')}`);
   return plan;
@@ -82,14 +103,14 @@ export async function makePlan({ brief, reference = null }, options = {}) {
 export const presenterPrompt = (plan, segment, first) => [
   first
     ? `Photorealistic vertical handheld phone video, 9:16. Presenter: ${plan.presenter}, with a small wireless lapel mic.`
-    : 'Use the person in the reference image as the only presenter: identical face, hair, clothes and lapel mic. Photorealistic vertical handheld phone video.',
-  `${segment.setting}. ${segment.mood}.`,
+    : 'Use the person in the reference image as the only presenter: identical face, hair, clothes and lapel mic. Ignore the background of the reference image. Photorealistic vertical handheld phone video.',
+  `Location: ${segment.setting}. ${segment.mood}.`,
   'Starts speaking at once, fast and punchy like a top sales host, and finishes the whole line before the clip ends.',
   `Says in Mandarin Chinese, exactly: "${segment.line}"`,
   plan.brand?.name && segment.line.includes(plan.brand.name) ? `The name ${plan.brand.name} must be pronounced clearly as "${plan.brand.say}".` : '',
   'Every sign and surface is blank. No subtitles, no on-screen text, no logos, no background music.',
 ].filter(Boolean).join(' ');
-export const brollPrompt = (scene) => `Photorealistic vertical handheld phone video, 9:16. ${scene} Natural skin texture and light. Nobody speaks. No on-screen text, no logos, no music.`;
+export const brollPrompt = (scene, people) => `Photorealistic vertical handheld phone video, 9:16. ${scene} Everyone in it is ${people}. Natural skin texture and light. Nobody speaks. No on-screen text, no logos, no music.`;
 export const coverPrompt = () => 'Use the person in the reference image: identical face, hair and clothes. Waist-up, centred, in front of a perfectly even solid chroma-key green background. Holds one exaggerated thumbnail pose for the whole clip: delighted surprise, mouth open, eyes wide, one hand pointing up. Does not speak. No text, no music.';
 
 function distance(a, b) {
