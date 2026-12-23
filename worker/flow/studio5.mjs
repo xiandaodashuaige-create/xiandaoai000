@@ -125,8 +125,13 @@ export function localTools(runner, { customer, market }) {
   const python = path.join(runner, 'asr-venv', 'Scripts', 'python.exe');
   // Chrome profiles that may hold the wanted account; the runner checks the
   // account before it submits anything, so trying one costs no points.
-  const profiles = (process.env.FLOW_PROFILES || '').split(';').map((item) => item.trim()).filter(Boolean);
-  let profile = null;
+  const list = (value) => String(value || '').split(';').map((item) => item.trim()).filter(Boolean);
+  const profiles = list(process.env.FLOW_PROFILES);
+  // The owner's own paid accounts in order of preference. One that runs out of
+  // points, or is not signed in, is skipped for the rest of this job.
+  const accounts = list(process.env.FLOW_ACCOUNTS || process.env.FLOW_ACCOUNT);
+  const profileOf = new Map();
+  const skipped = new Map();
   return {
     async ask({ prompt }) {
       const { code, stdout, stderr } = await command('claude', ['-p', '--output-format', 'text'], { input: prompt, timeoutMs: 300_000, shell: process.platform === 'win32' });
@@ -134,43 +139,49 @@ export function localTools(runner, { customer, market }) {
       if (code !== 0 || !json) throw new Error(`flow_plan_writer_failed:${stderr.slice(-200)}`);
       return JSON.parse(json[0]);
     },
-    async shoot(prompt, folder, { maxPoints, chatUrl } = {}) {
-      const config = await readJson(path.join(runner, 'config.json'), {});
-      const email = process.env.FLOW_ACCOUNT || config.flowEmail;
-      if (!email) throw new Error('flow_account_not_configured');
-      // A Flow project belongs to one account, so it is remembered per account.
-      const owner = createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 8);
-      const stateFile = path.join(runner, 'state', 'customers', `${customer}-studio5-${owner}.json`);
-      const state = await readJson(stateFile, {});
+    async shoot(prompt, folder, { maxPoints, chatUrl, owner: chatOwner } = {}) {
+      if (!accounts.length) accounts.push(...list((await readJson(path.join(runner, 'config.json'), {})).flowEmail));
+      if (!accounts.length) throw new Error('flow_account_not_configured');
       const file = path.join(folder, 'prompt.txt');
       await writeFile(file, prompt);
       // One Chrome profile, one job at a time: customer orders go first.
       while ((await readdir(path.join(runner, 'jobs')).catch(() => [])).length) await new Promise((resolve) => setTimeout(resolve, 15_000));
-      const flow = async (...args) => {
-        const before = new Set(await readdir(folder));
-        await command(process.execPath, [path.join(runner, 'flow-runner.mjs'), ...args, '--expect-email', email, '--out', folder, ...(profile ? ['--profile', profile] : [])], { cwd: runner });
-        const last = (await readdir(folder)).filter((name) => name.endsWith('-result.json') && !before.has(name)).sort().pop();
-        return last ? readJson(path.join(folder, last), {}) : {};
-      };
-      const submit = () => flow('run', '--prompt-file', file, '--timeout-min', '12', '--max-points', String(maxPoints),
-        ...(chatUrl ? ['--chat', chatUrl] : state.projectUrl ? ['--project', state.projectUrl] : []));
       const elsewhere = (item) => ['WRONG_ACCOUNT', 'NOT_LOGGED_IN'].includes(item.error?.code);
-      let result;
-      for (const candidate of profile || !profiles.length ? [profile] : profiles) {
-        if (candidate && !(await exists(candidate))) continue;
-        profile = candidate;
-        result = await submit();
-        if (!elsewhere(result)) break;
-        profile = null;
+      let empty = null;
+      for (const email of accounts) {
+        // A Flow project and its chats belong to one account.
+        const owner = createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 8);
+        if (chatUrl && chatOwner && owner !== chatOwner) continue;
+        if (skipped.has(owner)) { empty = skipped.get(owner) ?? empty; continue; }
+        const stateFile = path.join(runner, 'state', 'customers', `${customer}-studio5-${owner}.json`);
+        const state = await readJson(stateFile, {});
+        const flow = async (profile, ...args) => {
+          const before = new Set(await readdir(folder));
+          await command(process.execPath, [path.join(runner, 'flow-runner.mjs'), ...args, '--expect-email', email, '--out', folder, ...(profile ? ['--profile', profile] : [])], { cwd: runner });
+          const last = (await readdir(folder)).filter((name) => name.endsWith('-result.json') && !before.has(name)).sort().pop();
+          return last ? readJson(path.join(folder, last), {}) : {};
+        };
+        let result;
+        for (const profile of profileOf.has(owner) ? [profileOf.get(owner)] : profiles.length ? profiles : [null]) {
+          if (profile && !(await exists(profile))) continue;
+          result = await flow(profile, 'run', '--prompt-file', file, '--timeout-min', '12', '--max-points', String(maxPoints),
+            ...(chatUrl ? ['--chat', chatUrl] : state.projectUrl ? ['--project', state.projectUrl] : []));
+          if (!elsewhere(result)) { profileOf.set(owner, profile); break; }
+        }
+        if (!result || elsewhere(result)) { skipped.set(owner, null); continue; }
+        if (result.status !== 'DONE' && outOfPoints(result)) { empty = result; skipped.set(owner, result); continue; }
+        if (result.error?.code === 'DOWNLOAD_FAIL' && result.projectUrl) {
+          // Already paid for: fetch it, never generate it again.
+          const fetched = await flow(profileOf.get(owner), 'download', '--project', result.projectUrl);
+          if (fetched.status === 'DONE' && fetched.file) result = { ...result, status: 'DONE', file: fetched.file, error: undefined };
+        }
+        if (result.projectUrl && !state.projectUrl) await writeFile(stateFile, JSON.stringify({ projectUrl: result.projectUrl }));
+        return { ...result, owner };
       }
-      if (!result || elsewhere(result)) throw new Error('flow_account_not_logged_in');
-      if (result.error?.code === 'DOWNLOAD_FAIL' && result.projectUrl) {
-        // Already paid for: fetch it, never generate it again.
-        const fetched = await flow('download', '--project', result.projectUrl);
-        if (fetched.status === 'DONE' && fetched.file) result = { ...result, status: 'DONE', file: fetched.file, error: undefined };
-      }
-      if (result.projectUrl && !state.projectUrl) await writeFile(stateFile, JSON.stringify({ projectUrl: result.projectUrl }));
-      return result;
+      // This chat can not go on, but another account may still have points.
+      if (chatUrl && skipped.size < accounts.length) return { status: 'FAILED', error: { code: 'ACCOUNT_CHANGED' } };
+      if (empty) return empty;
+      throw new Error('flow_account_not_logged_in');
     },
     /** Pinyin match of one line, 0 to 1; null when the checker is missing. */
     async score(clip, line, folder) {
@@ -212,7 +223,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
 
   // A clip already paid for is used again when the same job is restarted.
   const used = new Set();
-  const clip = async (name, prompt, { tier = 'lite', chatUrl } = {}) => {
+  const clip = async (name, prompt, { tier = 'lite', chatUrl, owner } = {}) => {
     log(`开始 ${name}`);
     const folder = at(name);
     await mkdir(folder, { recursive: true });
@@ -221,7 +232,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let code;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       if (manifest.steps.reduce((sum, step) => sum + step.points, 0) + POINTS[tier] > (Number(job.maxPoints) || 200)) throw new Error('flow_points_limit');
-      const result = await tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl });
+      const result = await tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl, owner });
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
       const empty = code ? outOfPoints(result) : null;
@@ -233,7 +244,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       manifest.steps.push({ name, attempt, status: code ?? 'DONE', points });
       if (!code) {
         used.add(hash);
-        const shot = { prompt, file: result.file, points, hash, chatUrl: result.chatUrl ?? null };
+        const shot = { prompt, file: result.file, points, hash, chatUrl: result.chatUrl ?? null, owner: result.owner ?? null };
         await writeFile(path.join(folder, 'clip.json'), JSON.stringify(shot));
         return shot;
       }
@@ -272,14 +283,27 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const lite = job.presenterTier === 'lite';
     const tier = lite ? 'lite' : 'original';
     const takes = [];
-    let chatUrl = null;
-    for (const [index, segment] of plan.segments.entries()) {
+    let chat = null;
+    let restarts = 0;
+    for (let index = 0; index < plan.segments.length; index += 1) {
+      const segment = plan.segments[index];
       const name = `A${index + 1}`;
       const fresh = () => clip(name, presenterText(plan, segment, lite), { tier });
-      const extended = !lite && Boolean(chatUrl);
+      const extended = !lite && Boolean(chat?.chatUrl);
       let shot;
       if (extended) {
-        try { shot = await clip(name, extendText(segment), { tier, chatUrl }); } catch (error) {
+        try { shot = await clip(name, extendText(segment), { tier, ...chat }); } catch (error) {
+          if (/:ACCOUNT_CHANGED$/.test(error.message) && restarts < 2) {
+            // Another account can not continue this person: start her again there.
+            restarts += 1;
+            manifest.notes.push(`${name} 时账号点数用完，已自动换账号，主播从第 1 段重拍`);
+            for (let past = 1; past <= index; past += 1) await rename(at(`A${past}`, 'clip.json'), at(`A${past}`, `clip-old-${restarts}.json`));
+            takes.length = 0;
+            delete manifest.qaNote;
+            chat = null;
+            index = -1;
+            continue;
+          }
           if (/^flow_(no_points|points_limit)/.test(error.message)) throw error;
           manifest.notes.push(`${name} 延长失败，改为单独拍：${error.message}`);
           shot = await fresh();
@@ -307,7 +331,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         if (score < first.score) ({ file, score, shot } = first);
       }
       if (score !== null && score < GOOD_ENOUGH) manifest.qaNote = `${manifest.qaNote ?? ''}第 ${index + 1} 句口播有个别字可能不够清楚，画面上的字幕是准确的。`;
-      chatUrl = lite ? null : shot.chatUrl;
+      chat = lite ? null : { chatUrl: shot.chatUrl, owner: shot.owner };
       const speech = await heard(file, name);
       if (!speech.length) throw new Error(`flow_no_speech:${name}`);
       takes.push({ file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) });

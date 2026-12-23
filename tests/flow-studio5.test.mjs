@@ -181,3 +181,55 @@ test('the Chrome profile that holds the wanted account is found and kept', async
     await assert.rejects(localTools(root, { customer: 'c', market: 'MY' }).shoot('c', path.join(root, 'clip'), { maxPoints: 7 }), /flow_account_not_logged_in/);
   } finally { process.env = saved; }
 });
+
+// Stands in for flow-runner: account a is signed in on p1, b on p2; a runs dry.
+async function runnerWith({ dryAfter }) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'accounts-'));
+  for (const folder of ['p1', 'p2', path.join('state', 'customers')]) await mkdir(path.join(root, folder), { recursive: true });
+  const clip = path.join(root, 'talk.mp4');
+  make(['-f', 'lavfi', '-i', 'color=c=0x808080:s=180x320:r=30:d=4', '-f', 'lavfi', '-i', "sine=f=440:d=4,volume='if(between(t,1.2,1.6)+between(t,2.3,2.7)+gt(t,3.6),0,1)':eval=frame", '-shortest', clip]);
+  await writeFile(path.join(root, 'flow-runner.mjs'), `
+    import fs from 'node:fs'; import path from 'node:path';
+    const root = ${JSON.stringify(root)};
+    const arg = (name) => { const at = process.argv.indexOf(name); return at < 0 ? null : process.argv[at + 1]; };
+    const log = path.join(root, 'calls.txt');
+    const save = (value) => fs.writeFileSync(path.join(arg('--out'), Date.now() + '-' + process.pid + '-result.json'), JSON.stringify(value));
+    const home = { 'a@example.com': 'p1', 'b@example.com': 'p2' }[arg('--expect-email')];
+    if (path.basename(arg('--profile')) !== home) { save({ status: 'FAILED', error: { code: 'WRONG_ACCOUNT' } }); process.exit(1); }
+    const past = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\\n').filter((line) => line.startsWith('p1 ok')).length : 0;
+    const dry = home === 'p1' && past >= ${dryAfter};
+    fs.appendFileSync(log, home + (dry ? ' dry ' : ' ok ') + (arg('--chat') ? 'chat' : 'new') + '\\n');
+    if (dry) { save({ status: 'FAILED', error: { code: 'NOT_STARTED' }, agentText: '需要 24 积分，但您当前仅剩 2 积分（将于 2026-12-23 14:43 UTC 刷新）' }); process.exit(1); }
+    const file = path.join(arg('--out'), Date.now() + '-' + process.pid + '.mp4');
+    fs.writeFileSync(file, Buffer.concat([fs.readFileSync(path.join(root, 'talk.mp4')), Buffer.from('\\0\\0\\0\\x10free' + String(process.pid).padStart(8, '0'), 'latin1')]));
+    save({ status: 'DONE', file, projectUrl: 'https://flow.test/' + home, chatUrl: 'https://flow.test/' + home + '/chat', approvals: [{ points: 5 }] });`);
+  return root;
+}
+const withEnv = async (values, work) => {
+  const saved = { ...process.env };
+  try { Object.assign(process.env, values); return await work(); } finally { process.env = saved; }
+};
+
+test('an account that runs out is replaced and the presenter starts again on the next one', { timeout: 240_000 }, async () => {
+  const root = await runnerWith({ dryAfter: 2 });
+  await withEnv({ FLOW_ACCOUNTS: 'a@example.com;b@example.com', FLOW_PROFILES: `${path.join(root, 'p1')};${path.join(root, 'p2')}` }, async () => {
+    const { output, tools } = await setup();
+    const manifest = await flowVideo(job, output, { ...tools, shoot: localTools(root, { customer: 'c', market: 'MY' }).shoot }, quiet);
+    assert.equal(manifest.status, 'DONE', manifest.error);
+    const calls = (await readFile(path.join(root, 'calls.txt'), 'utf8')).trim().split('\n');
+    assert.deepEqual(calls.slice(0, 7), ['p1 ok new', 'p1 ok chat', 'p1 dry chat', 'p2 ok new', 'p2 ok chat', 'p2 ok chat', 'p2 ok chat']);
+    assert.ok(calls.slice(7).every((call) => call === 'p2 ok new')); // scenes and cover stay on the working account
+    assert.match(manifest.notes.join(), /已自动换账号/);
+    assert.equal(manifest.usage.flowPoints, 5 * 10); // what the first account spent is counted too
+  });
+});
+
+test('with every account empty the job stops and says when points return', async () => {
+  const root = await runnerWith({ dryAfter: 0 });
+  await withEnv({ FLOW_ACCOUNTS: 'a@example.com', FLOW_PROFILES: path.join(root, 'p1') }, async () => {
+    const { output, tools } = await setup();
+    const manifest = await flowVideo(job, output, { ...tools, shoot: localTools(root, { customer: 'c', market: 'MY' }).shoot }, quiet);
+    assert.match(manifest.error, /flow_no_points:剩 2 点，2026-12-23 14:43 UTC 刷新/);
+    assert.equal(manifest.usage.flowPoints, 0);
+  });
+});
