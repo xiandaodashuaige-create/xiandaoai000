@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateShot, geminiErrorCode, speak } from '../api/_gemini-media.mjs';
-import { beatTimes, makePlan, planProblems, presenterPrompt, secondsFor, speechProblem } from '../api/_viral-plan.mjs';
+import { alignBeats, wordEdges, beatTimes, makePlan, planProblems, presenterPrompt, secondsFor, speechProblem } from '../api/_viral-plan.mjs';
 import sharp from 'sharp';
 import { assText, buildTimeline, cutOut, createSheet } from '../api/_viral-compose.mjs';
 import { createLedger, fullVideoEnabled, renderFullVideo } from '../api/_viral-video.mjs';
@@ -228,4 +228,24 @@ test('the engine is off unless the switch, the key, the mode and Mandarin all ma
   assert.equal(fullVideoFor(job, env), true);
   assert.equal(fullVideoFor({ ...job, workflow_mode: 'remix' }, env), false);
   assert.equal(fullVideoFor({ ...job, brief: '【本次制作需求】\n语言：粤语' }, env), false);
+});
+
+test('cuts never split a word or the brand name', () => {
+  const line = '轻羽美睫主打轻盈自然款，现在上班省心多了。';
+  const fixed = alignBeats({ brand: { name: '轻羽美睫' }, segments: [{ line, beats: [
+    { text: '轻羽美', big: null, visual: { kind: 'presenter' } },
+    { text: '睫主打轻盈自然款', big: ['睫主打', '轻盈自然款'], visual: { kind: 'broll', id: 'b1' } },
+    { text: '现在上', big: null, visual: { kind: 'presenter' } },
+    { text: '班省心多了', big: ['班省心', '多了'], visual: { kind: 'presenter' } },
+  ] }] }).segments[0].beats;
+  assert.equal(fixed.map((beat) => beat.text).join(''), '轻羽美睫主打轻盈自然款现在上班省心多了');
+  assert.equal(fixed[0].text, '轻羽美睫');
+  assert.ok(fixed.some((beat) => beat.text.endsWith('现在上班') || beat.text.startsWith('上班')));
+  const edges = new Set(wordEdges(line, '轻羽美睫'));
+  let at = 0;
+  for (const beat of fixed) {
+    if (beat.big) { assert.equal(beat.big.join(''), beat.text); assert.ok(edges.has(at + beat.big[0].length)); }
+    at += beat.text.length;
+    assert.ok(edges.has(at));
+  }
 });

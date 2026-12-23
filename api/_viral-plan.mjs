@@ -13,9 +13,55 @@ export const secondsFor = (line) => Math.min(10, Math.max(4, Math.ceil(plain(lin
 const CONTACT = /whats\s*app|私信|发消息给|發消息給|联系我|聯繫我|加我|点(?:下方|下面|击)|點(?:下方|下面|擊)/iu;
 const PROMISE = /保证|保證|百分百|100\s*%|稳赚|穩賺|必爆|全自动|全自動|一键|一鍵/u;
 // Fine when the customer's own brief says them, invented pressure or hype otherwise.
-const HYPE = /名额有限|名額有限|先到先得|限时|限時|最后\d*[天位个個]|爆款|全网|全網|第一|最好|完全不|彻底|徹底/gu;
+const HYPE = /名额有限|名額有限|先到先得|限时|限時|最后\d*[天位个個]|爆款|全网|全網|第一|最好|完全不|彻底|徹底|神器|优选|優選|首选|首選|顶级|頂級/gu;
 const digits = (text) => String(text ?? '').match(/\d+(?:\.\d+)?/gu) ?? [];
 const VISUALS = new Set(['presenter', 'broll', 'card', 'chat']);
+
+const words = new Intl.Segmenter('zh', { granularity: 'word' });
+/** Places in a line where the picture may change: never inside a word or the brand name. */
+export function wordEdges(line, brand = '') {
+  const text = plain(line);
+  const edges = new Set([0, text.length]);
+  let at = 0;
+  // Segment the punctuated line, so words never join across a pause.
+  for (const { segment } of words.segment(String(line))) { at += plain(segment).length; edges.add(at); }
+  const name = plain(brand);
+  for (let from = name ? text.indexOf(name) : -1; from >= 0; from = text.indexOf(name, from + 1)) {
+    for (let inside = from + 1; inside < from + name.length; inside += 1) edges.delete(inside);
+    edges.add(from).add(from + name.length);
+  }
+  return [...edges].sort((a, b) => a - b);
+}
+
+/** Moves every cut to the nearest word edge; a writer model counts characters, not words. */
+export function alignBeats(plan) {
+  for (const segment of Array.isArray(plan?.segments) ? plan.segments : []) {
+    const beats = Array.isArray(segment?.beats) ? segment.beats : [];
+    const raw = String(segment?.line ?? '');
+    const text = plain(raw);
+    if (!beats.length || beats.map((beat) => plain(beat?.text)).join('') !== text) continue;
+    const edges = wordEdges(raw, plan.brand?.name);
+    const near = (at, low, high) => edges.filter((edge) => edge > low && edge < high).sort((a, b) => Math.abs(a - at) - Math.abs(b - at) || b - a)[0];
+    let start = 0;
+    let wanted = 0;
+    const kept = [];
+    beats.forEach((beat, index) => {
+      wanted += plain(beat.text).length;
+      const end = index === beats.length - 1 ? text.length : near(wanted, start, text.length);
+      if (end === undefined || end <= start) return;
+      const part = text.slice(start, end);
+      let big = null;
+      if (Array.isArray(beat.big) && part.length >= 4) {
+        const split = near(start + plain(beat.big[0]).length, start + 1, end - 1);
+        if (split !== undefined) big = [text.slice(start, split), text.slice(split, end)];
+      }
+      kept.push({ ...beat, text: part, big });
+      start = end;
+    });
+    if (start === text.length) segment.beats = kept;
+  }
+  return plan;
+}
 
 export function planProblems(plan, brief = '') {
   const problems = [];
@@ -48,6 +94,9 @@ export function planProblems(plan, brief = '') {
   for (const [name, value, max] of [['cover.line1', plan?.cover?.line1, 6], ['cover.line2', plan?.cover?.line2, 6], ['cover.sub', plan?.cover?.sub, 9], ['cover.badge', plan?.cover?.badge, 6], ['cta.line1', plan?.cta?.line1, 7], ['cta.line2', plan?.cta?.line2, 7], ['topLine', plan?.topLine?.join(''), 14]]) {
     if (plain(value).length > max) problems.push(`${name}: at most ${max} characters`);
   }
+  const uses = segments.flatMap((segment) => (Array.isArray(segment?.beats) ? segment.beats : []).map((beat) => beat?.visual?.id ?? null));
+  const again = [...new Set(uses.filter((id, index) => id && uses.indexOf(id) < index && uses[index - 1] !== id))];
+  if (again.length) problems.push(`broll ${again.join(', ')}: shown at two separate moments, use each clip once`);
   if (segments.some((segment) => plain(segment?.line).length > 14 && !/[，。！,.!、；]/u.test(segment.line))) problems.push('segments: every line needs commas or full stops where the speaker pauses');
   if (!plan?.presenter) problems.push('presenter: required');
   if (!plan?.cover?.line1 || !plan?.cover?.line2) problems.push('cover: line1 and line2 are required');
@@ -73,7 +122,7 @@ const PROMPT = `You are the creative director of short-video ads that stop the s
 "cta":{"spoken":string,"line1":"<=7 chars","line2":"<=7 chars","button":string,"sub":string}}
 Rules:
 - Exactly 4 segments: 1 hook as a bold challenge or the audience's sharpest pain; 2 why it hurts; 3 the offer, shown with card or chat visuals when it is software, or with process B-roll when it is a service; 4 relief. Each line has ${MIN_LINE_CHARS + 4} to ${MAX_LINE_CHARS - 2} Chinese characters without punctuation and sounds like a real person. Write normal commas and full stops into line so it can be spoken with pauses.
-- beats joined together equal the line exactly. Change the picture every beat or two: roughly half presenter, half other visuals. The first beat has at most 5 characters.
+- beats joined together equal the line exactly. Change the picture every beat or two: roughly half presenter, half other visuals. Cut only where a speaker would pause: each beat is a complete phrase that makes sense alone, usually 4 to 8 characters. Wrong: 天天画 / 眼线贴睫毛. Right: 天天画眼线 / 贴睫毛. Use each broll clip at one moment only (one beat or two beats in a row).
 - big only splits the words being spoken into two parts; it never adds other words. Break it where a person would pause, never inside a word. Use it on about half the beats.
 - card and chat draw an app screen: only for software. A shop or service shows real process, details and results in broll.
 - Never ask the viewer to message, click, add or contact inside segments. That belongs only in cta.spoken (at most 24 characters).
@@ -82,7 +131,7 @@ Rules:
 - A reference breakdown, if present, gives METHOD only (hook type, order, pace). Never copy its words, numbers or people.`;
 
 // A second reader: the writer is a poor judge of what it made up.
-const REVIEW = `You check an ad before money is spent. List only INVENTED FACTS: a technique, material, ingredient, number, duration, time or money saving, certificate, customer count, service promise, free offer or measurable result that the BRIEF does not state and that a customer could later hold the shop to. Do NOT list: rewording or emphasis of something in the brief, saying who it is for when the brief names that audience, feelings, everyday situations, the audience's problem, or how the generic service is normally done. An empty list is the usual answer. JSON only: {"unsupported":[{"text":string,"why":string}]}`;
+const REVIEW = `You check an ad before money is spent. List only INVENTED FACTS: a technique, material, ingredient, number, duration, time or money saving, certificate, customer count, facility (such as a separate room), service promise, free offer or measurable result that the BRIEF does not state and that a customer could later hold the shop to. Do NOT list: rewording or emphasis of something in the brief, saying who it is for when the brief names that audience, feelings, everyday situations, the audience's problem, or how the generic service is normally done. An empty list is the usual answer. JSON only: {"unsupported":[{"text":string,"why":string}]}`;
 
 export async function makePlan({ brief, reference = null }, options = {}) {
   const ask = options.ask ?? askJson;
@@ -95,12 +144,12 @@ export async function makePlan({ brief, reference = null }, options = {}) {
     const { unsupported } = await ask({ prompt: `${REVIEW}\n\nBRIEF:\n${text}\n\nAD:\n${JSON.stringify(shown)}` }, options);
     return (Array.isArray(unsupported) ? unsupported : []).map((item) => `not supported by the brief, remove or rephrase: "${item.text}"`);
   };
-  let plan = await ask({ prompt: base }, options);
+  let plan = alignBeats(await ask({ prompt: base }, options));
   let problems = await check(plan);
   const seen = new Set();
   for (let repair = 0; problems.length && repair < 3; repair += 1) {
     problems.forEach((problem) => seen.add(problem));
-    plan = await ask({ prompt: `${base}\n\nYour previous plan:\n${JSON.stringify(plan)}\n\nFix every problem below, do not bring back an earlier one, keep the rest, and return the whole plan:\n- ${[...seen].join('\n- ')}` }, options);
+    plan = alignBeats(await ask({ prompt: `${base}\n\nYour previous plan:\n${JSON.stringify(plan)}\n\nFix every problem below, do not bring back an earlier one, keep the rest, and return the whole plan:\n- ${[...seen].join('\n- ')}` }, options));
     problems = await check(plan);
   }
   if (problems.length) throw new Error(`viral_plan_invalid:${problems.slice(0, 4).join('|')}`);
