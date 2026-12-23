@@ -56,9 +56,14 @@
    "prompt": "Use the woman in the reference image as the only presenter: identical face, hair, cobalt-blue blazer, white top and lapel mic. Photorealistic vertical handheld phone video. Inside a bright modern beauty salon beside the reception desk, medium shot, energetic, counting three points on her fingers, then a confident open palm. She starts speaking at once, fast and punchy like a top sales host, and finishes the whole line before the clip ends. Every shop sign and surface is blank, with no lettering. She says in Mandarin Chinese, exactly: \"鹿联 AI 广告员工，帮你写文案、做海报、投放广告。客人来问，它马上帮你接住。\""
   },
   "p4": {
-   "seconds": 8,
+   "seconds": 7,
    "from": "p1",
-   "prompt": "Use the woman in the reference image as the only presenter: identical face, hair, cobalt-blue blazer, white top and lapel mic. Photorealistic vertical handheld phone video. Outside the salon in warm daylight, medium close-up, big friendly smile, relaxed welcoming hand gestures. She starts speaking at once, fast and punchy like a top sales host, and finishes the whole line before the clip ends. Every shop sign and surface is blank, with no lettering. She says in Mandarin Chinese, exactly: \"你专心把服务做好。想知道你的店怎么打广告，点下面发消息给我们，免费帮你看一次。\""
+   "prompt": "Use the woman in the reference image as the only presenter: identical face, hair, cobalt-blue blazer, white top and lapel mic. Photorealistic vertical handheld phone video. Inside a bright modern beauty salon beside the reception desk, medium shot, warm confident smile, welcoming open hands. She starts speaking at once, fast and punchy like a top sales host, and finishes the whole line before the clip ends. Every shop sign and surface is blank, with no lettering. She says in Mandarin Chinese, exactly: \"你专心做好服务，预约的事交给它。现在点下方按钮，发消息给我们，先帮你看看你的店。\""
+  },
+  "p5": {
+   "seconds": 7,
+   "from": "p1",
+   "prompt": "Use the woman in the reference image as the only presenter: identical face, hair, cobalt-blue blazer, white top and lapel mic. Photorealistic vertical handheld phone video. Inside a bright modern beauty salon, medium shot, warm smile, nodding, open hands. She starts speaking at once, fast and punchy like a top sales host, and finishes the whole line before the clip ends. Every shop sign and surface is blank, with no lettering. She says in Mandarin Chinese, exactly: \"你专心做好服务，其他交给我们。想了解的话，现在就发消息给我们。\""
   },
   "c0": {
    "seconds": 3,
