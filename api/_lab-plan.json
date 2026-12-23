@@ -58,7 +58,7 @@
   "p4": {
    "seconds": 8,
    "from": "p1",
-   "prompt": "Use the woman in the reference image as the only presenter: identical face, hair, cobalt-blue blazer, white top and lapel mic. Photorealistic vertical handheld phone video. Outside the salon in warm daylight, close-up, big friendly smile, on the last sentence she points straight down with both index fingers. She starts speaking at once, fast and punchy like a top sales host, and finishes the whole line before the clip ends. Every shop sign and surface is blank, with no lettering. She says in Mandarin Chinese, exactly: \"你专心把服务做好。想知道你的店怎么打广告，点下面 WhatsApp 我们，免费帮你看一次。\""
+   "prompt": "Use the woman in the reference image as the only presenter: identical face, hair, cobalt-blue blazer, white top and lapel mic. Photorealistic vertical handheld phone video. Outside the salon in warm daylight, medium close-up, big friendly smile, relaxed welcoming hand gestures. She starts speaking at once, fast and punchy like a top sales host, and finishes the whole line before the clip ends. Every shop sign and surface is blank, with no lettering. She says in Mandarin Chinese, exactly: \"你专心把服务做好。想知道你的店怎么打广告，点下面发消息给我们，免费帮你看一次。\""
   },
   "c0": {
    "seconds": 3,
