@@ -7,7 +7,7 @@ import ffmpegPath from 'ffmpeg-static';
 import sharp from 'sharp';
 import { renderCloudVideo } from './_cloud-video.mjs';
 import { generateOpenAiImage, mediaProviderCapabilities } from './_cloud-media-providers.mjs';
-import { accentFromDominant, buildPosterPrompt, parsePosterFacts, parsePosterRevision, posterPlacement, posterSafeZone, safeErrorCode } from './_poster-copy.mjs';
+import { accentFromDominant, buildPosterPrompt, generatePosterBackground, parsePosterFacts, parsePosterRevision, posterPlacement, posterSafeZone, safeErrorCode } from './_poster-copy.mjs';
 
 export const config = { maxDuration: 800 };
 
@@ -218,7 +218,7 @@ export async function renderPoster(job, input) {
   return sharp(base).composite(composites).jpeg({ quality: 94, progressive: true, chromaSubsampling: '4:4:4' }).toBuffer();
 }
 
-function posterGenerationPrompt(job) {
+function posterGenerationPrompt(job, scene) {
   return buildPosterPrompt({
     purpose: briefValue(job.brief, '产品/服务', ''),
     style: briefValue(job.brief, '风格', ''),
@@ -227,6 +227,7 @@ function posterGenerationPrompt(job) {
     facts: briefValue(job.brief, '核心卖点与准确事实', ''),
     revision: parsePosterRevision(job.brief).background,
     placement: posterPlacement(job.brief).key,
+    scene,
   });
 }
 
@@ -265,9 +266,13 @@ async function runOne(accessCode, mediaEnv = process.env) {
         source = await posterSource(main, job.id);
       } else {
         await heartbeat(accessCode, job.id, '云端正在用 GPT 生成主视觉', 18);
-        const generated = await generateOpenAiImage({ prompt: posterGenerationPrompt(job), size: posterPlacement(job.brief).generate, env: mediaEnv });
+        const generated = await generatePosterBackground({
+          promptFor: (scene) => posterGenerationPrompt(job, scene),
+          generate: (prompt) => generateOpenAiImage({ prompt, size: posterPlacement(job.brief).generate, env: mediaEnv }),
+          onFallback: () => heartbeat(accessCode, job.id, '正在换一个更稳妥的画面', 30),
+        });
         source = generated.data;
-        artifactMeta = { generated_background: true, image_provider: generated.provider, image_model: generated.model, source_sha256: generated.sha256 };
+        artifactMeta = { generated_background: true, image_provider: generated.provider, image_model: generated.model, source_sha256: generated.sha256, background_scene: generated.scene };
       }
       await heartbeat(accessCode, job.id, '云端正在生成商业海报', 52);
       result = await renderPoster(job, source);

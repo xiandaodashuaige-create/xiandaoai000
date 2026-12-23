@@ -44,7 +44,10 @@ export function styleHint(style) {
 /** Background prompt. The customer's own words (what the business is, the
  * occasion, the style) steer the scene; the model is told to draw a real
  * service moment rather than an empty room, and to draw no lettering. */
-export function buildPosterPrompt({ purpose, style, title, brand, facts, revision, placement = 'feed' }) {
+/** `scene: 'still_life'` is the people-free version used when the provider's
+ * safety system rejects the first picture (massage and body care are often
+ * misread). It asks for a more conservative image; it never relaxes a check. */
+export function buildPosterPrompt({ purpose, style, title, brand, facts, revision, placement = 'feed', scene = 'service' }) {
   // The image model must never see prices or other numbers: given "RM88" it
   // paints a ghost "88" into the picture. Text is added later by the renderer.
   const noDigits = (value) => String(value || '').replace(/(?:rm|hk\$|s\$|usd|hkd|sgd|\$)?\s*[0-9０-９][0-9０-９.,]*\s*(?:元|令吉|港币|新币|折|%|％|rm|hkd|sgd|usd)?/giu, ' ').replace(/\s{2,}/g, ' ').trim();
@@ -53,7 +56,9 @@ export function buildPosterPrompt({ purpose, style, title, brand, facts, revisio
     `Create a premium vertical advertising photograph for a local beauty / lifestyle business${brand ? ` named "${brand}"` : ''}.`,
     context ? `The business and campaign, in the customer's words: ${context}.` : '',
     `Mood and style: ${styleHint(style)}${style ? ` (customer asked for: ${style})` : ''}.`,
-    'Show a real, believable moment of the service or product being enjoyed - a relaxed client with hands, product or result clearly visible, natural anatomy, warm professional lighting, one strong focal subject.',
+    scene === 'still_life'
+      ? 'Show a still life only: the products, tools, folded towels, plants and treatment room that belong to this business, warm professional lighting, one strong focal subject. No people and no body parts anywhere, even if the text above mentions them.'
+      : 'Show a real, believable moment of the service or product being enjoyed - a relaxed adult client in everyday clothes or a spa robe with hands, product or result clearly visible, natural anatomy, warm professional lighting, one strong focal subject. Keep it modest and family-friendly: everyone fully covered, in a bright professional shop.',
     noDigits(revision) ? `The customer asked for this change to the previous version - follow it: ${noDigits(revision)}.` : '',
     placement === 'story' ? 'Vertical 9:16 Stories/Reels frame: keep the top 14 percent and bottom 22 percent free of faces and key subject.' : '',
     placement === 'square' ? 'Square 1:1 frame: centre the focal subject with calm space for text at the bottom.' : '',
@@ -170,4 +175,21 @@ export function posterSafeZone(height, key) {
 export function safeErrorCode(message) {
   const token = String(message || '').toLowerCase().split(/[^a-z0-9_]/)[0].replace(/_+$/, '').slice(0, 48);
   return token || 'unknown_error';
+}
+
+/** True only for the image provider's own safety rejection. */
+export function isImageSafetyRejection(message) {
+  return /^openai_image_400_/u.test(String(message || '')) && /safety[ _](?:system|violations)|moderation_blocked/iu.test(String(message));
+}
+
+/** One picture, plus one people-free retry when the provider's safety system
+ * rejects it. Every other failure is passed on unchanged. */
+export async function generatePosterBackground({ promptFor, generate, onFallback }) {
+  try {
+    return { ...(await generate(promptFor('service'))), scene: 'service' };
+  } catch (error) {
+    if (!isImageSafetyRejection(error instanceof Error ? error.message : error)) throw error;
+    await onFallback?.();
+    return { ...(await generate(promptFor('still_life'))), scene: 'still_life' };
+  }
 }
