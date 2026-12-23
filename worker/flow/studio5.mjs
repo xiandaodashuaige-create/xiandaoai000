@@ -123,7 +123,10 @@ export function outOfPoints(result) {
 /** Everything that touches the local machine; tests replace it. */
 export function localTools(runner, { customer, market }) {
   const python = path.join(runner, 'asr-venv', 'Scripts', 'python.exe');
-  const stateFile = path.join(runner, 'state', 'customers', `${customer}-studio5.json`);
+  // Chrome profiles that may hold the wanted account; the runner checks the
+  // account before it submits anything, so trying one costs no points.
+  const profiles = (process.env.FLOW_PROFILES || '').split(';').map((item) => item.trim()).filter(Boolean);
+  let profile = null;
   return {
     async ask({ prompt }) {
       const { code, stdout, stderr } = await command('claude', ['-p', '--output-format', 'text'], { input: prompt, timeoutMs: 300_000, shell: process.platform === 'win32' });
@@ -133,21 +136,34 @@ export function localTools(runner, { customer, market }) {
     },
     async shoot(prompt, folder, { maxPoints, chatUrl } = {}) {
       const config = await readJson(path.join(runner, 'config.json'), {});
-      const state = await readJson(stateFile, {});
-      const email = config.flowEmail || process.env.FLOW_ACCOUNT;
+      const email = process.env.FLOW_ACCOUNT || config.flowEmail;
       if (!email) throw new Error('flow_account_not_configured');
+      // A Flow project belongs to one account, so it is remembered per account.
+      const owner = createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 8);
+      const stateFile = path.join(runner, 'state', 'customers', `${customer}-studio5-${owner}.json`);
+      const state = await readJson(stateFile, {});
       const file = path.join(folder, 'prompt.txt');
       await writeFile(file, prompt);
       // One Chrome profile, one job at a time: customer orders go first.
       while ((await readdir(path.join(runner, 'jobs')).catch(() => [])).length) await new Promise((resolve) => setTimeout(resolve, 15_000));
       const flow = async (...args) => {
         const before = new Set(await readdir(folder));
-        await command(process.execPath, [path.join(runner, 'flow-runner.mjs'), ...args, '--expect-email', email, '--out', folder], { cwd: runner });
+        await command(process.execPath, [path.join(runner, 'flow-runner.mjs'), ...args, '--expect-email', email, '--out', folder, ...(profile ? ['--profile', profile] : [])], { cwd: runner });
         const last = (await readdir(folder)).filter((name) => name.endsWith('-result.json') && !before.has(name)).sort().pop();
         return last ? readJson(path.join(folder, last), {}) : {};
       };
-      let result = await flow('run', '--prompt-file', file, '--timeout-min', '12', '--max-points', String(maxPoints),
+      const submit = () => flow('run', '--prompt-file', file, '--timeout-min', '12', '--max-points', String(maxPoints),
         ...(chatUrl ? ['--chat', chatUrl] : state.projectUrl ? ['--project', state.projectUrl] : []));
+      const elsewhere = (item) => ['WRONG_ACCOUNT', 'NOT_LOGGED_IN'].includes(item.error?.code);
+      let result;
+      for (const candidate of profile || !profiles.length ? [profile] : profiles) {
+        if (candidate && !(await exists(candidate))) continue;
+        profile = candidate;
+        result = await submit();
+        if (!elsewhere(result)) break;
+        profile = null;
+      }
+      if (!result || elsewhere(result)) throw new Error('flow_account_not_logged_in');
       if (result.error?.code === 'DOWNLOAD_FAIL' && result.projectUrl) {
         // Already paid for: fetch it, never generate it again.
         const fetched = await flow('download', '--project', result.projectUrl);
@@ -321,5 +337,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const customer = String(job.customer ?? 'default').replace(/[^\w-]/g, '_');
   const manifest = await flowVideo(job, path.resolve(process.argv[3]), localTools(runner, { customer, market: 'MY' }));
   console.log('v5 工单结束：', manifest.status, manifest.deliverable ?? manifest.error, '总点数', manifest.totalPoints);
-  process.exitCode = manifest.status === 'DONE' ? 0 : 1;
+  process.exitCode = manifest.status === 'DONE' ? 0 : manifest.error === 'flow_account_not_logged_in' ? 3 : 1;
 }

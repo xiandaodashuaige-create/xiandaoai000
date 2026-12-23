@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import ffmpegPath from 'ffmpeg-static';
 import { spawnSync } from 'node:child_process';
-import { extendText, flowVideo, outOfPoints, phrasesFor, presenterText, speechFrom } from '../worker/flow/studio5.mjs';
+import { extendText, flowVideo, localTools, outOfPoints, phrasesFor, presenterText, speechFrom } from '../worker/flow/studio5.mjs';
 
 const P = { kind: 'presenter' };
 const line = '每天早上赶着去打卡，画眼线刷睫毛，真的让人特别心累。';
@@ -156,4 +156,28 @@ test('an empty Flow account stops the job at once and says when it refills', asy
   assert.equal(calls, 3);
   assert.match(manifest.error, /flow_no_points:剩 2 点/);
   assert.equal(manifest.usage.flowPoints, 10);
+});
+
+test('the Chrome profile that holds the wanted account is found and kept', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'runner-'));
+  const [first, second] = [path.join(root, 'p1'), path.join(root, 'p2')];
+  for (const folder of [first, second, path.join(root, 'state', 'customers'), path.join(root, 'clip')]) await mkdir(folder, { recursive: true });
+  // Stands in for flow-runner: only the second profile has the account.
+  await writeFile(path.join(root, 'flow-runner.mjs'), `
+    import fs from 'node:fs'; import path from 'node:path';
+    const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
+    fs.appendFileSync(${JSON.stringify(path.join(root, 'calls.txt'))}, path.basename(arg('--profile')) + '\\n');
+    const ok = arg('--profile').endsWith('p2');
+    fs.writeFileSync(path.join(arg('--out'), Date.now() + '-' + process.pid + '-result.json'), JSON.stringify(ok ? { status: 'DONE', file: 'x.mp4', projectUrl: 'project' } : { status: 'FAILED', error: { code: 'WRONG_ACCOUNT' } }));`);
+  const saved = { ...process.env };
+  try {
+    Object.assign(process.env, { FLOW_ACCOUNT: 'owner@example.com', FLOW_PROFILES: [path.join(root, 'missing'), first, second].join(';') });
+    const tools = localTools(root, { customer: 'c', market: 'MY' });
+    assert.equal((await tools.shoot('a', path.join(root, 'clip'), { maxPoints: 7 })).status, 'DONE');
+    assert.equal((await tools.shoot('b', path.join(root, 'clip'), { maxPoints: 7 })).status, 'DONE');
+    assert.deepEqual((await readFile(path.join(root, 'calls.txt'), 'utf8')).trim().split('\n'), ['p1', 'p2', 'p2']);
+    assert.equal((await readdir(path.join(root, 'state', 'customers'))).length, 1);
+    process.env.FLOW_PROFILES = first;
+    await assert.rejects(localTools(root, { customer: 'c', market: 'MY' }).shoot('c', path.join(root, 'clip'), { maxPoints: 7 }), /flow_account_not_logged_in/);
+  } finally { process.env = saved; }
 });
