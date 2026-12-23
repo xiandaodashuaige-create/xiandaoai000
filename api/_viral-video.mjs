@@ -125,7 +125,7 @@ export async function renderFullVideo(job, _inputs, onProgress = async () => {},
       async () => { const shot = await shoot('cover', { prompt: coverPrompt(), seconds: 3, referenceImage }); cover = await save('cover.mp4', shot.data); },
       ...Object.entries(plan.broll).map(([id, scene], index) => async () => {
         try {
-          const shot = await shoot(`broll-${index + 1}`, { prompt: brollPrompt(scene), seconds: 3 });
+          const shot = await shoot(`broll-${index + 1}`, { prompt: brollPrompt(scene, plan.people), seconds: 3 });
           broll[id] = await save(`broll-${index}.mp4`, shot.data);
         } catch (error) {
           // A refused scene is replaced by the presenter; anything else is real.
