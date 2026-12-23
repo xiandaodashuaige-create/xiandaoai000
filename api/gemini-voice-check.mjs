@@ -83,17 +83,26 @@ async function shoot(id) {
     response_format: { type: 'video', aspect_ratio: '9:16', resolution: '720p', ...(shot.seconds ? { duration: `${shot.seconds}s` } : {}) },
   });
   const video = (made.steps ?? []).flatMap((s) => s.content ?? []).find((c) => c.type === 'video');
-  return { id, seconds: Math.round((Date.now() - started) / 1000), status: made.status, usage: made.usage?.output_tokens_by_modality, data: video?.data };
+  return { id, iid: made.id, seconds: Math.round((Date.now() - started) / 1000), status: made.status, usage: made.usage?.output_tokens_by_modality, data: video?.data };
 }
 
-async function listen(id) {
-  const shot = await memo[`shot:${id}`];
+// Paid shots stay retrievable from Google by id, so a recycled instance
+// never means paying for the same shot twice.
+async function again(iid) {
+  if (!/^[\w-]{10,400}$/.test(iid ?? '')) throw new Error('bad_id');
+  const made = await google(`/interactions/${iid}`);
+  const video = (made.steps ?? []).flatMap((s) => s.content ?? []).find((c) => c.type === 'video');
+  return { status: made.status, hasVideo: Boolean(video), keys: Object.keys(video ?? {}), data: video?.data };
+}
+
+async function listen(iid) {
+  const shot = await (memo[`get:${iid}:null`] ??= again(iid));
   if (!shot?.data) throw new Error('shot_not_in_memory');
   const r = await google(`/models/${plan.models.gemini}:generateContent`, {
     contents: [{ parts: [{ inlineData: { mimeType: 'video/mp4', data: shot.data } }, { text: plan.listenPrompt }] }],
     generationConfig: { responseMimeType: 'application/json' },
   });
-  return { id, text: geminiText(r) };
+  return { text: geminiText(r) };
 }
 
 async function music() {
@@ -109,6 +118,7 @@ const OPS = {
   file: async (u) => ({ data: (await stored(u.get('id'))).toString('base64') }),
   breakdown: (u) => breakdown(u.get('who') === 'gpt' ? 'gpt' : 'gemini', u.get('id') || 'ref'),
   shot: (u) => { if (!Object.hasOwn(plan.shots, u.get('id') ?? '')) throw new Error('unknown_shot'); return shoot(u.get('id')); },
+  get: (u) => again(u.get('id')),
   listen: (u) => listen(u.get('id')),
   music,
 };
@@ -121,7 +131,7 @@ export default async function handler(req, res) {
   if (process.env.VERCEL_ENV !== 'preview' || !Object.hasOwn(OPS, op)) return res.status(404).json({ ok: false });
   const key = op === 'shot' ? `shot:${u.get('id')}` : `${op}:${u.get('id')}:${u.get('who')}`;
   const part = u.get('part');
-  if (part !== null && !memo[key] && op !== 'file') return res.status(409).json({ reason: 'NOT_IN_MEMORY' });
+  if (part !== null && !memo[key] && op !== 'file' && op !== 'get') return res.status(409).json({ reason: 'NOT_IN_MEMORY' });
   try {
     memo[key] ??= OPS[op](u);
     const { data, ...info } = await memo[key];
