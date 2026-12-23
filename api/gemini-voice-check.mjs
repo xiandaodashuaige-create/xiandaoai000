@@ -122,7 +122,17 @@ async function tts() {
   return { mime: part?.inlineData.mimeType, data: part?.inlineData.data };
 }
 
+async function pinyin(id) {
+  const media = id === 'tts' ? await (memo['tts:null:null'] ??= tts()) : await (memo[`get:${id}:null`] ??= again(id));
+  const r = await google(`/models/${plan.models.gemini}:generateContent`, {
+    contents: [{ parts: [{ inlineData: { mimeType: media.mime ?? 'video/mp4', data: media.data } }, { text: plan.pinyinPrompt }] }],
+    generationConfig: { responseMimeType: 'application/json' },
+  });
+  return { text: geminiText(r) };
+}
+
 const OPS = {
+  pinyin: (u) => pinyin(u.get('id')),
   tts,
   models: async () => ({ names: (await google('/models?pageSize=1000')).models.map((m) => m.name.slice(7)).filter((n) => /omni|lyria|tts|veo|3\.8|gemini-4/.test(n)) }),
   file: async (u) => ({ data: (await stored(u.get('id'))).toString('base64') }),
