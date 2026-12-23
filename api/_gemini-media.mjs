@@ -68,7 +68,8 @@ export async function askJson({ prompt, media }, options = {}) {
       ...(media ? [{ inlineData: { mimeType: media.type, data: media.data.toString('base64') } }] : []),
       { text: prompt },
     ] }],
-    generationConfig: { responseMimeType: 'application/json' },
+    // Planning and transcribing follow explicit rules; long thinking only adds wait.
+    generationConfig: { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } },
   }, options);
   try { return JSON.parse(partsOf(response).map((part) => part.text ?? '').join('')); } catch { throw new Error('gemini_invalid_json'); }
 }
