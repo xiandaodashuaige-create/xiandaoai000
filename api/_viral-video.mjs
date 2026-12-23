@@ -9,6 +9,13 @@ import { composeAd, run } from './_viral-compose.mjs';
 export const fullVideoEnabled = (env = process.env) => String(env.GEMINI_FULL_VIDEO_ENABLED || '').toLowerCase() === 'true' && geminiConfigured(env);
 const MUSIC = '30 second instrumental background track for a fast short-video ad: energetic, confident, punchy drums, bright synth plucks, 128 BPM, strong hit in the first second, no vocals.';
 
+const LASTING = new Set(['gemini_billing', 'gemini_key_rejected', 'gemini_not_configured']);
+async function upTo(attempts, work) {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await work(); } catch (error) { if (attempt >= attempts || LASTING.has(error.message)) throw error; }
+  }
+}
+
 async function inBatches(items, size, work) {
   const queue = [...items];
   const results = [];
@@ -76,6 +83,20 @@ export async function renderFullVideo(job, _inputs, onProgress = async () => {},
   try {
     await onProgress(12, '正在写分镜和口播');
     const plan = await api.makePlan({ brief: job.brief, reference: options.reference ?? null }, call);
+    // Sound first: it costs cents and fails more often than a shoot, so a
+    // failure here must not waste paid footage.
+    await onProgress(16, '正在配音和配乐');
+    const [cta, musicFile] = await Promise.all([
+      upTo(3, async () => {
+        const voice = await api.speak({ text: plan.cta.spoken }, call);
+        const heard = await api.listen({ media: voice }, call);
+        const seconds = heard.phrases?.at(-1)?.end;
+        if (!seconds || plain(heard.text).length > plain(plan.cta.spoken).length * 1.5) throw new Error('viral_voiceover_unusable');
+        return { file: await save(/mpeg|mp3/.test(voice.type) ? 'cta.mp3' : 'cta.wav', voice.data), seconds };
+      }),
+      upTo(3, async () => save('music.mp3', (await api.composeMusic({ prompt: MUSIC }, call)).data)),
+    ]);
+
     const takeOf = async (index, referenceImage) => {
       const segment = plan.segments[index];
       const request = { prompt: presenterPrompt(plan, segment, !referenceImage), seconds: secondsFor(segment.line), referenceImage };
@@ -114,19 +135,8 @@ export async function renderFullVideo(job, _inputs, onProgress = async () => {},
     ];
     await inBatches(tasks, Number(env.GEMINI_VIDEO_CONCURRENCY) || 3, (task) => task());
 
-    await onProgress(68, '正在配音和配乐');
-    const [voice, music] = await Promise.all([
-      api.speak({ text: plan.cta.spoken }, call),
-      api.composeMusic({ prompt: MUSIC }, call),
-    ]);
-    const heardCta = await api.listen({ media: voice }, call);
-    const ctaFile = await save(/mpeg|mp3/.test(voice.type) ? 'cta.mp3' : 'cta.wav', voice.data);
-    const ctaSeconds = heardCta.phrases?.at(-1)?.end;
-    if (!ctaSeconds || plain(heardCta.text).length > plain(plan.cta.spoken).length * 1.5) throw new Error('viral_voiceover_unusable');
-    const musicFile = await save('music.mp3', music.data);
-
     await onProgress(76, '正在剪辑、加字幕和封面');
-    const ad = await api.composeAd({ plan, takes, broll, coverFile: cover, cta: { file: ctaFile, seconds: ctaSeconds }, music: musicFile, workdir });
+    const ad = await api.composeAd({ plan, takes, broll, coverFile: cover, cta, music: musicFile, workdir });
     const quality = options.inspect ? await options.inspect(ad.file, ad.seconds) : null;
     return {
       data: ad.data, cover: ad.coverFile ? await readFile(ad.coverFile) : null, durationSeconds: ad.seconds, width: 1080, height: 1920,
@@ -136,7 +146,9 @@ export async function renderFullVideo(job, _inputs, onProgress = async () => {},
   } catch (error) {
     const { shotSeconds, videoTokens, videoCostUsd } = ledger.summary();
     // Staff need the spend of a failed job too; the customer is not charged for it.
-    console.error('gemini_full_failed', { job_id: job.id, code: String(error.message).split(':')[0].slice(0, 80), shotSeconds, videoTokens, videoCostUsd });
+    console.error('gemini_full_failed', { job_id: job.id, code: String(error.message).split(':')[0].slice(0, 80), shotSeconds, videoTokens, videoCostUsd,
+      // Paid clips can still be fetched from Google by these ids.
+      interactions: ledger.shots.map((shot) => shot.interactionId) });
     throw error;
   }
 }
