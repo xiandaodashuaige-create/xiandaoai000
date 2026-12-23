@@ -13,6 +13,8 @@ import { beatTimes, makePlan, plain } from '../../api/_viral-plan.mjs';
 import { composeAd, run as ffmpeg } from '../../api/_viral-compose.mjs';
 
 const GOOD_ENOUGH = 0.85;
+// Flow clips are 8 seconds; on 2026-12-23 a 34-character line lost its ending.
+const MAX_LINE = 28;
 // Points one request may cost. The presenter uses the original model: Lite can
 // not extend a clip, so its presenter changes face and clothes between lines.
 const POINTS = { original: 30, lite: 7 };
@@ -109,6 +111,15 @@ export function phrasesFor(line, speech) {
   }).filter((part) => part.text);
 }
 
+/** Flow says so in chat when the account is empty; asking again can not help. */
+export function outOfPoints(result) {
+  const text = [result.agentText, ...(result.autoReplies ?? []).map((item) => item.question)].join('\n');
+  const [, left] = text.match(/(?:仅剩|仅余|只剩)\s*(\d+)\s*(?:积分|点数|点)/u) ?? [];
+  if (left === undefined) return null;
+  const [, refresh] = text.match(/(\d{4}-\d\d-\d\d \d\d:\d\d UTC)\s*刷新/u) ?? [];
+  return `剩 ${left} 点${refresh ? `，${refresh} 刷新` : ''}`;
+}
+
 /** Everything that touches the local machine; tests replace it. */
 export function localTools(runner, { customer, market }) {
   const python = path.join(runner, 'asr-venv', 'Scripts', 'python.exe');
@@ -197,6 +208,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       const result = await tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl });
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
+      const empty = code ? outOfPoints(result) : null;
+      if (empty) { manifest.steps.push({ name, attempt, status: 'NO_POINTS', points: 0 }); throw new Error(`flow_no_points:${empty}`); }
       // Flow's library sometimes hands back an earlier video.
       if (!code && used.has(hash)) code = 'OLD_VIDEO';
       // Flow returns the points of a failed generation.
@@ -230,7 +243,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let plan = await readJson(at('plan.json'), null);
     if (!plan) {
       log('开始 写分镜');
-      plan = await makePlan({ brief: job.brief, reference: job.reference ?? null }, { ask: tools.ask });
+      plan = await makePlan({ brief: job.brief, reference: job.reference ?? null }, { ask: tools.ask, maxLineChars: MAX_LINE });
       await writeFile(at('plan.json'), JSON.stringify(plan, null, 2));
     }
     // Free local steps first, so a fault there never wastes Flow points.
@@ -251,6 +264,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       let shot;
       if (extended) {
         try { shot = await clip(name, extendText(segment), { tier, chatUrl }); } catch (error) {
+          if (/^flow_(no_points|points_limit)/.test(error.message)) throw error;
           manifest.notes.push(`${name} 延长失败，改为单独拍：${error.message}`);
           shot = await fresh();
         }
@@ -285,10 +299,10 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const broll = {};
     for (const [index, [id, scene]] of Object.entries(plan.broll).entries()) {
       // A missing scene is covered by the presenter instead of failing the job.
-      try { broll[id] = (await clip(`B${index + 1}`, sceneText(plan, scene))).file; } catch (error) { manifest.notes.push(error.message); }
+      try { broll[id] = (await clip(`B${index + 1}`, sceneText(plan, scene))).file; } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(error.message); }
     }
     let coverFile = takes[0].file;
-    try { coverFile = (await clip('C1', coverText(plan))).file; } catch (error) { manifest.notes.push(error.message); }
+    try { coverFile = (await clip('C1', coverText(plan))).file; } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(error.message); }
 
     log('开始 剪辑');
     const ad = await composeAd({ plan, takes, broll, coverFile, cta, music, workdir: output });

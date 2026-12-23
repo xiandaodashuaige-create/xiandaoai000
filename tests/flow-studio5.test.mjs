@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import ffmpegPath from 'ffmpeg-static';
 import { spawnSync } from 'node:child_process';
-import { extendText, flowVideo, phrasesFor, presenterText, speechFrom } from '../worker/flow/studio5.mjs';
+import { extendText, flowVideo, outOfPoints, phrasesFor, presenterText, speechFrom } from '../worker/flow/studio5.mjs';
 
 const P = { kind: 'presenter' };
 const line = '每天早上赶着去打卡，画眼线刷睫毛，真的让人特别心累。';
@@ -142,4 +142,18 @@ test('one job stops at its points limit', async () => {
   const manifest = await flowVideo({ ...job, maxPoints: 40 }, output, tools, quiet);
   assert.equal(shots.length, 3); // 5 + 5 + 5, a fourth could pass 40
   assert.match(manifest.error, /flow_points_limit/);
+});
+
+test('an empty Flow account stops the job at once and says when it refills', async () => {
+  // Wording recorded from Flow on 2026-12-23.
+  const agentText = '本次使用 Omni 1.2 Flash 将视频延长 8 秒需要 24 积分，但您当前仅剩 2 积分（将于 2026-12-23 14:43 UTC 刷新）。';
+  assert.equal(outOfPoints({ agentText }), '剩 2 点，2026-12-23 14:43 UTC 刷新');
+  assert.equal(outOfPoints({ agentText: '要消耗 24 个点数，开始生成这 1 个视频吗？' }), null);
+  let calls = 0;
+  const { output, tools } = await setup();
+  const { shoot } = tools;
+  const manifest = await flowVideo(job, output, { ...tools, shoot: async (...args) => { calls += 1; return calls < 3 ? shoot(...args) : { status: 'FAILED', error: { code: 'NOT_STARTED' }, agentText }; } }, quiet);
+  assert.equal(calls, 3);
+  assert.match(manifest.error, /flow_no_points:剩 2 点/);
+  assert.equal(manifest.usage.flowPoints, 10);
 });

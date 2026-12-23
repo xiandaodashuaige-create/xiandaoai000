@@ -249,3 +249,9 @@ test('cuts never split a word or the brand name', () => {
     assert.ok(edges.has(at));
   }
 });
+
+test('a shorter spoken line can be required', () => {
+  const longest = Math.max(...plan().segments.map((segment) => segment.line.replace(/[^\p{L}\p{N}]/gu, '').length));
+  assert.deepEqual(planProblems(plan(), '', longest).filter((item) => /\.line/.test(item)), []);
+  assert.ok(planProblems(plan(), '', longest - 1).some((item) => /\.line/.test(item)));
+});

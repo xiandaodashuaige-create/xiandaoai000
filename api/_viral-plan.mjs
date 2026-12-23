@@ -63,7 +63,7 @@ export function alignBeats(plan) {
   return plan;
 }
 
-export function planProblems(plan, brief = '') {
+export function planProblems(plan, brief = '', maxLine = MAX_LINE_CHARS) {
   const problems = [];
   const segments = Array.isArray(plan?.segments) ? plan.segments : [];
   if (segments.length !== 4) problems.push('segments: need exactly 4');
@@ -76,7 +76,7 @@ export function planProblems(plan, brief = '') {
     const at = `segments[${index}]`;
     const line = String(segment?.line ?? '');
     const beats = Array.isArray(segment?.beats) ? segment.beats : [];
-    if (plain(line).length < MIN_LINE_CHARS || plain(line).length > MAX_LINE_CHARS) problems.push(`${at}.line: ${MIN_LINE_CHARS} to ${MAX_LINE_CHARS} characters, now ${plain(line).length}`);
+    if (plain(line).length < MIN_LINE_CHARS || plain(line).length > maxLine) problems.push(`${at}.line: ${MIN_LINE_CHARS} to ${maxLine} characters, now ${plain(line).length}`);
     if (CONTACT.test(line)) problems.push(`${at}.line: contact requests belong in cta.spoken only`);
     if (!segment?.setting || !segment?.mood) problems.push(`${at}: setting and mood are required`);
     if (beats.map((beat) => plain(beat?.text)).join('') !== plain(line)) problems.push(`${at}.beats: texts joined must equal line`);
@@ -114,31 +114,33 @@ export function planProblems(plan, brief = '') {
   return problems;
 }
 
-const PROMPT = `You are the creative director of short-video ads that stop the scroll. Turn the brief into one shooting plan. JSON only:
+const promptFor = (maxLine) => `You are the creative director of short-video ads that stop the scroll. Turn the brief into one shooting plan. JSON only:
 {"offerType":"software|service|product","brand":{"name":string,"say":"pinyin without tones"},"people":"English: ethnicity and look of ordinary people in the target market, e.g. Malaysian Chinese and Malay women","presenter":"English: age, look, hair, exact clothes; never green","topLine":["<=6 chars","<=8 chars"],
 "cover":{"line1":"<=6 chars","line2":"<=6 chars","sub":"<=9 chars","badge":"<=6 chars"},
 "segments":[{"setting":"English: place and light","mood":"English: emotion and gestures","line":"spoken Mandarin","beats":[{"text":"part of line, <=10 chars","big":["first part of text","KEY WORDS that end the text"] or null,"visual":{"kind":"presenter"} or {"kind":"broll","id":"b1"} or {"kind":"card","title":string,"lines":[string]} or {"kind":"chat","messages":[{"me":boolean,"text":string}]}}]}],
 "broll":{"b1":"English: one silent 3-second real-life scene"},
 "cta":{"spoken":string,"line1":"<=7 chars","line2":"<=7 chars","button":string,"sub":string}}
 Rules:
-- Exactly 4 segments: 1 hook as a bold challenge or the audience's sharpest pain; 2 why it hurts; 3 the offer, shown with card or chat visuals when it is software, or with process B-roll when it is a service; 4 relief. Each line has ${MIN_LINE_CHARS + 4} to ${MAX_LINE_CHARS - 2} Chinese characters without punctuation and sounds like a real person. Write normal commas and full stops into line so it can be spoken with pauses.
+- Exactly 4 segments: 1 hook as a bold challenge or the audience's sharpest pain; 2 why it hurts; 3 the offer, shown with card or chat visuals when it is software, or with process B-roll when it is a service; 4 relief. Each line has ${MIN_LINE_CHARS + 2} to ${maxLine - 2} Chinese characters without punctuation and sounds like a real person. Write normal commas and full stops into line so it can be spoken with pauses.
 - beats joined together equal the line exactly. Change the picture every beat or two: roughly half presenter, half other visuals. Cut only where a speaker would pause: each beat is a complete phrase that makes sense alone, usually 4 to 8 characters. Wrong: 天天画 / 眼线贴睫毛. Right: 天天画眼线 / 贴睫毛. Use each broll clip at one moment only (one beat or two beats in a row).
 - big only splits the words being spoken into two parts; it never adds other words. Break it where a person would pause, never inside a word. Use it on about half the beats.
 - card and chat draw an app screen: only for software. A shop or service shows real process, details and results in broll.
+- The presenter is one host for the shop from start to end and talks TO the audience ("you"). She never pretends to be a past customer or to have had the treatment herself, and her clothes fit a host. One place can change per segment, not who she is.
 - Never ask the viewer to message, click, add or contact inside segments. That belongs only in cta.spoken (at most 24 characters).
 - Use only facts, prices and numbers in the brief: never invent a technique, material, benefit, time saving, service style or offer. Feelings and everyday situations are fine; a visible result (glowing skin, separated lashes) is a claim, so leave it out unless the brief says it. No guarantees. No question marks in on-screen words. No platform logos.
 - Respect every "must not appear" item in the brief. People, shops and clothing must fit the target market.
 - A reference breakdown, if present, gives METHOD only (hook type, order, pace). Never copy its words, numbers or people.`;
 
 // A second reader: the writer is a poor judge of what it made up.
-const REVIEW = `You check an ad before money is spent. List only INVENTED FACTS: a technique, material, ingredient, number, duration, time or money saving, certificate, customer count, facility (such as a separate room), service promise, free offer or measurable result that the BRIEF does not state and that a customer could later hold the shop to. Do NOT list: rewording or emphasis of something in the brief, saying who it is for when the brief names that audience, feelings, everyday situations, the audience's problem, or how the generic service is normally done. An empty list is the usual answer. JSON only: {"unsupported":[{"text":string,"why":string}]}`;
+const REVIEW = `You check an ad before money is spent. List only INVENTED FACTS: a technique, material, ingredient, number, duration, time or money saving, certificate, customer count, facility (such as a separate room), service promise, free offer, measurable result, or a first-person story of having been a customer ("I had it done", "mine feel natural") that the BRIEF does not state and that a customer could later hold the shop to. Do NOT list: rewording or emphasis of something in the brief, saying who it is for when the brief names that audience, feelings, everyday situations, the audience's problem, or how the generic service is normally done. An empty list is the usual answer. JSON only: {"unsupported":[{"text":string,"why":string}]}`;
 
 export async function makePlan({ brief, reference = null }, options = {}) {
   const ask = options.ask ?? askJson;
   const text = String(brief).slice(0, 6000);
-  const base = `${PROMPT}\n\nBRIEF:\n${text}${reference ? `\n\nREFERENCE BREAKDOWN:\n${JSON.stringify(reference).slice(0, 6000)}` : ''}`;
+  const maxLine = options.maxLineChars ?? MAX_LINE_CHARS;
+  const base = `${promptFor(maxLine)}\n\nBRIEF:\n${text}${reference ? `\n\nREFERENCE BREAKDOWN:\n${JSON.stringify(reference).slice(0, 6000)}` : ''}`;
   const check = async (plan) => {
-    const problems = planProblems(plan, brief);
+    const problems = planProblems(plan, brief, maxLine);
     if (problems.length) return problems;
     const shown = { topLine: plan.topLine, cover: plan.cover, lines: plan.segments.map((segment) => segment.line), cards: plan.segments.flatMap((segment) => segment.beats.map((beat) => beat.visual).filter((visual) => visual.lines || visual.messages)), cta: plan.cta };
     const { unsupported } = await ask({ prompt: `${REVIEW}\n\nBRIEF:\n${text}\n\nAD:\n${JSON.stringify(shown)}` }, options);
