@@ -19,6 +19,14 @@ export default async function handler(req, res) {
     memo[key] ??= makePlan({ brief: JOBS[id] }).then((plan) => ({ seconds: (Date.now() - t) / 1000, plan }), (error) => ({ seconds: (Date.now() - t) / 1000, error: error.message }));
     return res.status(200).json(await Promise.race([memo[key], new Promise((r) => setTimeout(() => r({ pending: true }), 48_000))]));
   }
+  if (u.get('op') === 'limits') {
+    const headers = { 'x-goog-api-key': process.env.GEMINI_API_KEY, 'content-type': 'application/json' };
+    const base = 'https://generativelanguage.googleapis.com/v1beta';
+    const r = await fetch(`${base}/interactions`, { method: 'POST', headers, body: JSON.stringify({ model: 'gemini-omni-1.2-flash', input: 'A quiet office desk in daylight.', response_format: { type: 'video', aspect_ratio: '9:16', resolution: '720p', duration: '3s' } }) });
+    const text = await r.text();
+    const m = await (await fetch(`${base}/models?pageSize=1000`, { headers })).json();
+    return res.status(200).json({ status: r.status, retryAfter: r.headers.get('retry-after'), error: r.ok ? `ok ${JSON.parse(text).id}` : text.slice(0, 4000), models: (m.models ?? []).filter((x) => /omni|veo|video/i.test(x.name + x.displayName)).map((x) => [x.name, x.supportedGenerationMethods]) });
+  }
   if (u.get('op') === 'clip') {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/interactions/${encodeURIComponent(u.get('iid'))}`, { headers: { 'x-goog-api-key': process.env.GEMINI_API_KEY } });
     const j = await r.json(); const v = (j.steps ?? []).flatMap((x) => x.content ?? []).find((x) => x.type === 'video');
