@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import ffmpegPath from 'ffmpeg-static';
+import { spawnSync } from 'node:child_process';
+import { extendText, flowVideo, outOfPoints, phrasesFor, presenterText, speechFrom } from '../worker/flow/studio5.mjs';
+
+const P = { kind: 'presenter' };
+const line = '每天早上赶着去打卡，画眼线刷睫毛，真的让人特别心累。';
+const segment = (id) => ({ setting: 'office', mood: 'tired', line, beats: [
+  { text: '每天早上赶着去打卡', big: null, visual: P },
+  { text: '画眼线刷睫毛', big: null, visual: id ? { kind: 'broll', id } : P },
+  { text: '真的让人特别心累', big: ['真的让人', '特别心累'], visual: P },
+] });
+const plan = () => ({
+  offerType: 'service', brand: { name: '轻羽美睫', say: 'qing yu mei jie' }, people: 'Malaysian Chinese women', presenter: '28-year-old Malaysian Chinese woman',
+  topLine: ['通勤美睫', '自然'], cover: { line1: '通勤早起', line2: '好累想睡', sub: '自然美睫', badge: '轻羽美睫' },
+  segments: [segment(null), segment('b1'), segment('b2'), segment('b3')], broll: { b1: 'mirror', b2: 'tweezers', b3: 'blink' },
+  cta: { spoken: '欢迎预约。', line1: '自然美睫', line2: '上班合适', button: 'WhatsApp预约', sub: '轻羽美睫' },
+});
+const make = (args) => { const done = spawnSync(ffmpegPath, ['-y', '-v', 'error', ...args]); assert.equal(done.status, 0, String(done.stderr)); };
+
+async function setup(overrides = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'studio5-'));
+  const talk = path.join(root, 'talk.mp4');
+  const voice = path.join(root, 'voice.wav');
+  // Three tones with gaps stand in for three spoken clauses.
+  make(['-f', 'lavfi', '-i', 'color=c=0x808080:s=180x320:r=30:d=4', '-f', 'lavfi', '-i', "sine=f=440:d=4,volume='if(between(t,1.2,1.6)+between(t,2.3,2.7)+gt(t,3.6),0,1)':eval=frame", '-shortest', talk]);
+  make(['-f', 'lavfi', '-i', 'sine=f=440:d=1', voice]);
+  const shots = [];
+  const copy = async () => {
+    // Real clips are never byte-identical; a trailing note makes each one unique.
+    const file = path.join(root, `shot-${shots.length}.mp4`);
+    await writeFile(file, Buffer.concat([await readFile(talk), Buffer.from(`\0\0\0\x0cfree${String(shots.length).padStart(4, '0')}`, 'latin1')]));
+    return file;
+  };
+  const tools = {
+    ask: async ({ prompt }) => (prompt.includes('INVENTED FACTS') ? { unsupported: [] } : plan()),
+    shoot: async (prompt, _folder, options) => { shots.push({ prompt, ...options }); return { status: 'DONE', file: await copy(), chatUrl: 'chat', approvals: [{ points: 5 }] }; },
+    score: async () => 0.95,
+    voice: async (_text, output) => writeFile(output, await readFile(voice)),
+    music: async () => voice,
+    ...overrides,
+  };
+  return { output: path.join(root, 'out'), tools, shots, talk };
+}
+const quiet = { log: () => {} };
+const job = { brief: '产品：美睫，上班也合适' };
+
+// A tone switched on in the given stretches, over steady room noise.
+function sound(seconds, on, noise) {
+  let seed = 7;
+  return Int16Array.from({ length: seconds * 16000 }, (_, index) => {
+    const t = index / 16000;
+    seed = (seed * 16807) % 2147483647;
+    const voice = on.some(([from, to]) => t >= from && t < to) ? 9000 * Math.sin(2 * Math.PI * 440 * t) : 0;
+    return voice + noise * (seed / 1073741823.5 - 1);
+  });
+}
+
+test('spoken parts are found in a quiet room and on a noisy street', () => {
+  for (const noise of [5, 900]) {
+    const speech = speechFrom(sound(4, [[0.3, 1.2], [1.6, 3.6]], noise));
+    assert.equal(speech.length, 2);
+    [0.3, 1.2, 1.6, 3.6].forEach((want, index) => assert.ok(Math.abs([speech[0].start, speech[0].end, speech[1].start, speech[1].end][index] - want) < 0.08));
+  }
+  assert.deepEqual(speechFrom(sound(3, [], 900)), []);
+});
+
+test('each spoken part gets its own words', () => {
+  const parts = [{ start: 0.2, end: 2.6 }, { start: 2.9, end: 4.8 }, { start: 5.1, end: 5.9 }];
+  assert.deepEqual(phrasesFor('老板，你只管专心做好服务。写广告、回消息这些事，交给它来盯！', parts).map((part) => part.text), ['老板你只管专心做好服务', '写广告回消息这些事', '交给它来盯']);
+  assert.equal(phrasesFor('早上好今天真累', parts).map((part) => part.text).join(''), '早上好今天真累');
+});
+
+test('a whole ad is finished from Flow clips and the points are added up', { timeout: 240_000 }, async () => {
+  const { output, tools, shots } = await setup();
+  const manifest = await flowVideo(job, output, tools, quiet);
+  assert.equal(manifest.status, 'DONE', manifest.error);
+  assert.equal(shots.length, 8); // 4 presenter, 3 scenes, 1 cover
+  assert.equal(manifest.usage.flowPoints, 40);
+  assert.ok(manifest.seconds > 8);
+  // The presenter is one conversation on the original model; scenes use Lite.
+  assert.deepEqual(shots.slice(0, 4).map((shot) => [shot.chatUrl ?? null, shot.maxPoints]), [[null, 30], ['chat', 30], ['chat', 30], ['chat', 30]]);
+  assert.equal(shots[1].prompt, extendText(plan().segments[1]));
+  assert.ok(shots.slice(4).every((shot) => shot.maxPoints === 7 && /Lite/.test(shot.prompt)));
+  // Started again after a crash: nothing is shot or charged a second time.
+  const again = await flowVideo(job, output, tools, quiet);
+  assert.equal(again.status, 'DONE', again.error);
+  assert.equal(shots.length, 8);
+  assert.equal(again.usage.flowPoints, 40);
+});
+
+test('refunded failures are retried, possibly charged ones are not', async () => {
+  let calls = 0;
+  const refunded = await setup({ shoot: async () => { calls += 1; return { status: 'FAILED', error: { code: 'GEN_FAILED' }, approvals: [{ points: 5 }] }; } });
+  const one = await flowVideo(job, refunded.output, refunded.tools, quiet);
+  assert.equal(one.status, 'FAILED');
+  assert.equal(calls, 3);
+  assert.equal(one.usage.flowPoints, 0);
+  calls = 0;
+  const charged = await setup({ shoot: async () => { calls += 1; return { status: 'FAILED', error: { code: 'DOWNLOAD_FAIL' }, approvals: [{ points: 5 }] }; } });
+  const two = await flowVideo(job, charged.output, charged.tools, quiet);
+  assert.equal(calls, 1);
+  assert.equal(two.usage.flowPoints, 5);
+});
+
+test('no points are spent when the free local steps fail', async () => {
+  const { output, tools, shots } = await setup({ voice: async () => { throw new Error('flow_voiceover_failed'); } });
+  const manifest = await flowVideo(job, output, tools, quiet);
+  assert.equal(manifest.status, 'FAILED');
+  assert.equal(shots.length, 0);
+});
+
+test('an unclear line is shot once more, the better take is kept and staff are told', { timeout: 240_000 }, async () => {
+  const scores = [0.6, 0.5, 0.95, 0.95, 0.95];
+  const { output, tools, shots } = await setup({ score: async () => scores.shift() });
+  const manifest = await flowVideo(job, output, tools, quiet);
+  assert.equal(manifest.status, 'DONE', manifest.error);
+  assert.equal(shots.length, 9);
+  assert.equal(manifest.voiceScores[0], 0.6);
+  assert.match(manifest.qaNote, /第 1 句/);
+});
+
+test('the presenter is told the exact line and never to add text', () => {
+  const text = presenterText(plan(), plan().segments[0]);
+  assert.ok(text.includes(`「${line}」`));
+  assert.match(text, /不要任何字幕/);
+});
+
+test('an old video from the library is not accepted as a new clip', async () => {
+  const { output, tools, talk } = await setup();
+  const manifest = await flowVideo(job, output, { ...tools, shoot: async () => ({ status: 'DONE', file: talk, approvals: [{ points: 5 }] }) }, quiet);
+  assert.equal(manifest.status, 'FAILED');
+  assert.match(manifest.error, /A2:OLD_VIDEO/);
+});
+
+test('one job stops at its points limit', async () => {
+  const { output, tools, shots } = await setup();
+  const manifest = await flowVideo({ ...job, maxPoints: 40 }, output, tools, quiet);
+  assert.equal(shots.length, 3); // 5 + 5 + 5, a fourth could pass 40
+  assert.match(manifest.error, /flow_points_limit/);
+});
+
+test('an empty Flow account stops the job at once and says when it refills', async () => {
+  // Wording recorded from Flow on 2026-12-23.
+  const agentText = '本次使用 Omni 1.2 Flash 将视频延长 8 秒需要 24 积分，但您当前仅剩 2 积分（将于 2026-12-23 14:43 UTC 刷新）。';
+  assert.equal(outOfPoints({ agentText }), '剩 2 点，2026-12-23 14:43 UTC 刷新');
+  assert.equal(outOfPoints({ agentText: '要消耗 24 个点数，开始生成这 1 个视频吗？' }), null);
+  let calls = 0;
+  const { output, tools } = await setup();
+  const { shoot } = tools;
+  const manifest = await flowVideo(job, output, { ...tools, shoot: async (...args) => { calls += 1; return calls < 3 ? shoot(...args) : { status: 'FAILED', error: { code: 'NOT_STARTED' }, agentText }; } }, quiet);
+  assert.equal(calls, 3);
+  assert.match(manifest.error, /flow_no_points:剩 2 点/);
+  assert.equal(manifest.usage.flowPoints, 10);
+});

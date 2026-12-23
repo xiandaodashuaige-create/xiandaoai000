@@ -1,0 +1,325 @@
+// Flow version of the full-video engine (#3933, #4775): same plan, checks and
+// edit as the Gemini route, but every clip is shot by Google Flow on the
+// owner's own computer. The existing studio4 stays untouched as the fallback.
+//   node worker/flow/studio5.mjs <job.json> <output folder>
+// job.json: { "brief": string, "market": "MY", "customer": string, "presenterTier": "original" | "lite", "maxPoints": 200 }
+// FLOW_RUNNER_DIR points at the local flow-runner folder.
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { access, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { beatTimes, makePlan, plain } from '../../api/_viral-plan.mjs';
+import { composeAd, run as ffmpeg } from '../../api/_viral-compose.mjs';
+
+const GOOD_ENOUGH = 0.85;
+// Flow clips are 8 seconds; on 2026-12-23 a 34-character line lost its ending.
+const MAX_LINE = 28;
+// Points one request may cost. The presenter uses the original model: Lite can
+// not extend a clip, so its presenter changes face and clothes between lines.
+const POINTS = { original: 30, lite: 7 };
+const LITE = '【模型要求】这次请务必使用 Veo 3.1 Lite（最省点数的 Lite 模型）来生成，不要用 Fast 或 Quality。';
+const CLEAN = '画面上不要任何字幕、标题字、贴纸和平台图标，招牌和屏幕留空；真实手持拍摄质感，自然光，人物自然。';
+const ASK = '请直接生成 1 段 8 秒、9:16 竖屏视频，不要提问。';
+
+const readJson = async (file, fallback) => { try { return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')); } catch { return fallback; } };
+const exists = (file) => access(file).then(() => true, () => false);
+
+function command(program, args, { input, cwd, timeoutMs = 900_000, shell = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, { cwd, shell, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => child.kill(), timeoutMs);
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000); });
+    child.on('error', (error) => { clearTimeout(timer); reject(error); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input ?? '');
+  });
+}
+
+export const presenterText = (plan, segment, lite = false) => [...(lite ? [LITE] : []),
+  `${ASK}主播：${plan.presenter}，衣领夹着小麦克风。地点：${segment.setting}。状态：${segment.mood}。正面对着镜头，一开始就说话，语速快、有激情，像带货主播。`,
+  `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
+export const extendText = (segment) => [
+  `把刚才这段视频向后延长 8 秒，直接生成，不要提问。同一个人、同样的脸、发型、衣服和领夹麦，继续对着镜头说话，语速快、有激情。状态：${segment.mood}。`,
+  `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
+// Flow keeps failing on scenes that name a messaging platform.
+export const sceneText = (plan, scene) => [LITE, `${ASK}只要画面和现场环境声，不要任何人说话、不要旁白、不要音乐。`, `场景：${scene.replace(/whats\s*app/gi, '聊天软件')}。画面里的人都是：${plan.people}。`, CLEAN].join('\n');
+export const coverText = (plan) => [LITE, `${ASK}人物：${plan.presenter}。半身居中，背景是完全均匀的纯绿色幕布。全程保持一个夸张的惊喜表情：张嘴、睁大眼、一只手指向上方。不说话。`, CLEAN, '不要音乐。'].join('\n');
+
+const RATE = 16000;
+/** Spoken stretches in 16 kHz mono sound. The bar sits between this clip's own
+ * room noise and its own voice level, so a street scene works like a studio. */
+export function speechFrom(pcm) {
+  const step = RATE / 50;
+  const levels = Array.from({ length: Math.floor(pcm.length / step) }, (_, frame) => {
+    let power = 0;
+    for (let index = 0; index < step; index += 1) power += (pcm[frame * step + index] / 32768) ** 2;
+    return 10 * Math.log10(power / step + 1e-9);
+  });
+  const smooth = levels.map((_, index) => { const near = levels.slice(Math.max(0, index - 2), index + 3); return near.reduce((sum, value) => sum + value, 0) / near.length; });
+  const sorted = [...smooth].sort((a, b) => a - b);
+  const low = sorted[Math.floor(sorted.length * 0.05)];
+  const high = sorted[Math.floor(sorted.length * 0.9)];
+  if (!(high - low > 8)) return []; // no voice standing out from the room
+  const bar = low + 0.35 * (high - low);
+  const speech = [];
+  let from = null;
+  let quiet = 0;
+  const close = (end) => { if (from !== null && end - from >= 5) speech.push({ start: from / 50, end: end / 50 }); from = null; quiet = 0; };
+  smooth.forEach((level, frame) => {
+    if (level > bar) { from ??= frame; quiet = 0; } else if (from !== null && (quiet += 1) >= 8) close(frame - quiet + 1);
+  });
+  close(smooth.length - quiet);
+  return speech;
+}
+
+/** Gives each spoken stretch its words: whole clauses where that fits the
+ * lengths best, plain proportion when there are more pauses than clauses. */
+export function phrasesFor(line, speech) {
+  const clauses = String(line).split(/[，。！？、；,.!?;]/u).map(plain).filter(Boolean);
+  const text = clauses.join('');
+  const total = speech.reduce((sum, part) => sum + part.end - part.start, 0);
+  if (clauses.length >= speech.length) {
+    const pace = total / text.length;
+    const best = (clause, part) => {
+      const left = speech.length - part;
+      if (!left) return clause === clauses.length ? { cost: 0, cut: [] } : null;
+      let found = null;
+      for (let end = clause + 1; end <= clauses.length - left + 1; end += 1) {
+        const rest = best(end, part + 1);
+        if (!rest) continue;
+        const cost = rest.cost + (speech[part].end - speech[part].start - clauses.slice(clause, end).join('').length * pace) ** 2;
+        if (!found || cost < found.cost) found = { cost, cut: [end, ...rest.cut] };
+      }
+      return found;
+    };
+    let from = 0;
+    return best(0, 0).cut.map((end, index) => { const phrase = { ...speech[index], text: clauses.slice(from, end).join('') }; from = end; return phrase; });
+  }
+  let spoken = 0;
+  let used = 0;
+  return speech.map((part, index) => {
+    spoken += part.end - part.start;
+    const until = index === speech.length - 1 ? text.length : Math.round((spoken / total) * text.length);
+    const phrase = { ...part, text: text.slice(used, until) };
+    used = until;
+    return phrase;
+  }).filter((part) => part.text);
+}
+
+/** Flow says so in chat when the account is empty; asking again can not help. */
+export function outOfPoints(result) {
+  const text = [result.agentText, ...(result.autoReplies ?? []).map((item) => item.question)].join('\n');
+  const [, left] = text.match(/(?:仅剩|仅余|只剩)\s*(\d+)\s*(?:积分|点数|点)/u) ?? [];
+  if (left === undefined) return null;
+  const [, refresh] = text.match(/(\d{4}-\d\d-\d\d \d\d:\d\d UTC)\s*刷新/u) ?? [];
+  return `剩 ${left} 点${refresh ? `，${refresh} 刷新` : ''}`;
+}
+
+/** Everything that touches the local machine; tests replace it. */
+export function localTools(runner, { customer, market }) {
+  const python = path.join(runner, 'asr-venv', 'Scripts', 'python.exe');
+  const stateFile = path.join(runner, 'state', 'customers', `${customer}-studio5.json`);
+  return {
+    async ask({ prompt }) {
+      const { code, stdout, stderr } = await command('claude', ['-p', '--output-format', 'text'], { input: prompt, timeoutMs: 300_000, shell: process.platform === 'win32' });
+      const json = stdout.match(/\{[\s\S]*\}/);
+      if (code !== 0 || !json) throw new Error(`flow_plan_writer_failed:${stderr.slice(-200)}`);
+      return JSON.parse(json[0]);
+    },
+    async shoot(prompt, folder, { maxPoints, chatUrl } = {}) {
+      const config = await readJson(path.join(runner, 'config.json'), {});
+      const state = await readJson(stateFile, {});
+      const email = config.flowEmail || process.env.FLOW_ACCOUNT;
+      if (!email) throw new Error('flow_account_not_configured');
+      const file = path.join(folder, 'prompt.txt');
+      await writeFile(file, prompt);
+      // One Chrome profile, one job at a time: customer orders go first.
+      while ((await readdir(path.join(runner, 'jobs')).catch(() => [])).length) await new Promise((resolve) => setTimeout(resolve, 15_000));
+      const flow = async (...args) => {
+        const before = new Set(await readdir(folder));
+        await command(process.execPath, [path.join(runner, 'flow-runner.mjs'), ...args, '--expect-email', email, '--out', folder], { cwd: runner });
+        const last = (await readdir(folder)).filter((name) => name.endsWith('-result.json') && !before.has(name)).sort().pop();
+        return last ? readJson(path.join(folder, last), {}) : {};
+      };
+      let result = await flow('run', '--prompt-file', file, '--timeout-min', '12', '--max-points', String(maxPoints),
+        ...(chatUrl ? ['--chat', chatUrl] : state.projectUrl ? ['--project', state.projectUrl] : []));
+      if (result.error?.code === 'DOWNLOAD_FAIL' && result.projectUrl) {
+        // Already paid for: fetch it, never generate it again.
+        const fetched = await flow('download', '--project', result.projectUrl);
+        if (fetched.status === 'DONE' && fetched.file) result = { ...result, status: 'DONE', file: fetched.file, error: undefined };
+      }
+      if (result.projectUrl && !state.projectUrl) await writeFile(stateFile, JSON.stringify({ projectUrl: result.projectUrl }));
+      return result;
+    },
+    /** Pinyin match of one line, 0 to 1; null when the checker is missing. */
+    async score(clip, line, folder) {
+      if (!(await exists(python))) return null;
+      const script = path.join(folder, 'line.json');
+      const report = path.join(folder, 'voice.json');
+      await writeFile(script, JSON.stringify([line]));
+      await command(python, [path.join(runner, 'qa_voice.py'), clip, script, report]);
+      return (await readJson(report, null))?.perLine?.[0] ?? null;
+    },
+    async voice(text, output) {
+      const config = await readJson(path.join(runner, 'config.json'), {});
+      const sample = config.voiceRef || process.env.FLOW_VOICE_SAMPLE;
+      if (!sample) throw new Error('flow_voice_sample_not_configured');
+      const { code, stderr } = await command(process.execPath, [path.join(runner, 'tts-clone.mjs'), 'zh', sample, output], { input: text, timeoutMs: 400_000 });
+      if (code !== 0 || !(await exists(output))) throw new Error(`flow_voiceover_failed:${stderr.slice(-200)}`);
+    },
+    async music() {
+      const folder = path.join(runner, 'assets', 'bgm');
+      const tracks = await readdir(folder).catch(() => []);
+      const track = tracks.find((name) => name === `${market}-upbeat.m4a`) ?? tracks.find((name) => name.endsWith('-upbeat.m4a'));
+      if (!track) throw new Error('flow_music_missing');
+      return path.join(folder, track);
+    },
+  };
+}
+
+export async function flowVideo(job, output, tools, { log = console.log } = {}) {
+  await mkdir(output, { recursive: true });
+  const at = (...parts) => path.join(output, ...parts);
+  const manifest = { mode: 'v5', startedAt: new Date().toISOString(), steps: [], notes: [] };
+  const finish = async (more) => {
+    Object.assign(manifest, more, { finishedAt: new Date().toISOString() });
+    manifest.totalPoints = manifest.steps.reduce((sum, step) => sum + step.points, 0);
+    manifest.usage = { flowPoints: manifest.totalPoints, aliyunSeconds: 0 };
+    await writeFile(at('manifest.json'), JSON.stringify(manifest, null, 2));
+    return manifest;
+  };
+
+  // A clip already paid for is used again when the same job is restarted.
+  const used = new Set();
+  const clip = async (name, prompt, { tier = 'lite', chatUrl } = {}) => {
+    log(`开始 ${name}`);
+    const folder = at(name);
+    await mkdir(folder, { recursive: true });
+    const done = await readJson(path.join(folder, 'clip.json'), null);
+    if (done?.prompt === prompt && await exists(done.file)) { used.add(done.hash); manifest.steps.push({ name, reused: true, points: done.points }); return done; }
+    let code;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      if (manifest.steps.reduce((sum, step) => sum + step.points, 0) + POINTS[tier] > (Number(job.maxPoints) || 200)) throw new Error('flow_points_limit');
+      const result = await tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl });
+      code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
+      const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
+      const empty = code ? outOfPoints(result) : null;
+      if (empty) { manifest.steps.push({ name, attempt, status: 'NO_POINTS', points: 0 }); throw new Error(`flow_no_points:${empty}`); }
+      // Flow's library sometimes hands back an earlier video.
+      if (!code && used.has(hash)) code = 'OLD_VIDEO';
+      // Flow returns the points of a failed generation.
+      const points = code === 'GEN_FAILED' ? 0 : (result.approvals ?? []).reduce((sum, item) => sum + (item.points ?? 0), 0);
+      manifest.steps.push({ name, attempt, status: code ?? 'DONE', points });
+      if (!code) {
+        used.add(hash);
+        const shot = { prompt, file: result.file, points, hash, chatUrl: result.chatUrl ?? null };
+        await writeFile(path.join(folder, 'clip.json'), JSON.stringify(shot));
+        return shot;
+      }
+      // Anything else may have been charged already: stop instead of paying twice.
+      if (!['GEN_FAILED', 'NOT_STARTED'].includes(code)) break;
+    }
+    throw new Error(`flow_clip_failed:${name}:${code}`);
+  };
+
+  const secondsOf = async (file) => {
+    const time = (await ffmpeg(['-i', file, '-f', 'null', '-'], output)).match(/Duration: (\d+):(\d+):([\d.]+)/);
+    return time ? Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]) : 8;
+  };
+  const heard = async (file, name) => {
+    const raw = at(`${name}.pcm`);
+    await ffmpeg(['-i', file, '-vn', '-af', 'highpass=f=200,lowpass=f=3500', '-ac', '1', '-ar', String(RATE), '-f', 's16le', raw], output);
+    const bytes = await readFile(raw);
+    const speech = speechFrom(new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + (bytes.length & ~1))));
+    return speech;
+  };
+
+  try {
+    let plan = await readJson(at('plan.json'), null);
+    if (!plan) {
+      log('开始 写分镜');
+      plan = await makePlan({ brief: job.brief, reference: job.reference ?? null }, { ask: tools.ask, maxLineChars: MAX_LINE });
+      await writeFile(at('plan.json'), JSON.stringify(plan, null, 2));
+    }
+    // Free local steps first, so a fault there never wastes Flow points.
+    const music = await tools.music();
+    const ctaFile = at('cta.wav');
+    if (!(await exists(ctaFile))) await tools.voice(plan.cta.spoken, ctaFile);
+    const cta = { file: ctaFile, seconds: (await heard(ctaFile, 'cta')).at(-1)?.end ?? await secondsOf(ctaFile) };
+
+    // One conversation, extended line by line, keeps one person on screen.
+    const lite = job.presenterTier === 'lite';
+    const tier = lite ? 'lite' : 'original';
+    const takes = [];
+    let chatUrl = null;
+    for (const [index, segment] of plan.segments.entries()) {
+      const name = `A${index + 1}`;
+      const fresh = () => clip(name, presenterText(plan, segment, lite), { tier });
+      const extended = !lite && Boolean(chatUrl);
+      let shot;
+      if (extended) {
+        try { shot = await clip(name, extendText(segment), { tier, chatUrl }); } catch (error) {
+          if (/^flow_(no_points|points_limit)/.test(error.message)) throw error;
+          manifest.notes.push(`${name} 延长失败，改为单独拍：${error.message}`);
+          shot = await fresh();
+        }
+      } else shot = await fresh();
+      // An extended result holds everything so far; the new line is its last 8 seconds.
+      const own = async ({ file }) => {
+        const seconds = await secondsOf(file);
+        if (seconds < 12) return file;
+        const part = at(`${name}.mp4`);
+        await ffmpeg(['-ss', (seconds - 8).toFixed(3), '-i', file, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-c:a', 'aac', part], output);
+        return part;
+      };
+      let file = await own(shot);
+      let score = await tools.score(file, segment.line, at(name));
+      // Later lines continue the same conversation, so only a fresh clip can be redone.
+      if (score !== null && score < GOOD_ENOUGH && !extended) {
+        const first = { file, score, shot };
+        await rename(at(name, 'clip.json'), at(name, 'clip-first.json'));
+        try {
+          shot = await fresh();
+          file = await own(shot);
+          score = await tools.score(file, segment.line, at(name));
+        } catch (error) { manifest.notes.push(`${name} 重拍失败：${error.message}`); score = -1; }
+        if (score < first.score) ({ file, score, shot } = first);
+      }
+      if (score !== null && score < GOOD_ENOUGH) manifest.qaNote = `${manifest.qaNote ?? ''}第 ${index + 1} 句口播有个别字可能不够清楚，画面上的字幕是准确的。`;
+      chatUrl = lite ? null : shot.chatUrl;
+      const speech = await heard(file, name);
+      if (!speech.length) throw new Error(`flow_no_speech:${name}`);
+      takes.push({ file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) });
+    }
+    const broll = {};
+    for (const [index, [id, scene]] of Object.entries(plan.broll).entries()) {
+      // A missing scene is covered by the presenter instead of failing the job.
+      try { broll[id] = (await clip(`B${index + 1}`, sceneText(plan, scene))).file; } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(error.message); }
+    }
+    let coverFile = takes[0].file;
+    try { coverFile = (await clip('C1', coverText(plan))).file; } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(error.message); }
+
+    log('开始 剪辑');
+    const ad = await composeAd({ plan, takes, broll, coverFile, cta, music, workdir: output });
+    return await finish({ status: 'DONE', deliverable: ad.file, cover: ad.coverFile, seconds: ad.seconds, cuts: ad.cuts, voiceScores: takes.map((take) => take.score) });
+  } catch (error) {
+    return finish({ status: 'FAILED', error: String(error.message).slice(0, 600) });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const job = await readJson(process.argv[2], null);
+  const runner = process.env.FLOW_RUNNER_DIR;
+  if (!job?.brief || !process.argv[3] || !runner) { console.error('用法：FLOW_RUNNER_DIR=<flow-runner 文件夹> node studio5.mjs <job.json> <输出文件夹>'); process.exit(2); }
+  // Other languages keep using studio4 until this engine has been checked in them.
+  if ((job.market ?? 'MY') !== 'MY') { console.error('studio5 只支持普通话（MY）'); process.exit(2); }
+  const customer = String(job.customer ?? 'default').replace(/[^\w-]/g, '_');
+  const manifest = await flowVideo(job, path.resolve(process.argv[3]), localTools(runner, { customer, market: 'MY' }));
+  console.log('v5 工单结束：', manifest.status, manifest.deliverable ?? manifest.error, '总点数', manifest.totalPoints);
+  process.exitCode = manifest.status === 'DONE' ? 0 : 1;
+}

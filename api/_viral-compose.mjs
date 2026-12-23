@@ -1,7 +1,8 @@
 // Cuts, captions, sound and end card for a finished vertical ad (#4775).
 // Layout is authored on a 720x1280 grid; libass scales it to the output size.
 import { spawn } from 'node:child_process';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import ffmpegPath from 'ffmpeg-static';
 import sharp from 'sharp';
@@ -11,7 +12,7 @@ const H = 1920;
 const FPS = 30;
 export const SPEED = 1.2;
 const VOICE_SPEED = 1.05;
-const FONT_DIR = '/tmp/viral-fonts';
+const FONT_DIR = path.join(os.tmpdir(), 'viral-fonts');
 const FONTS = {
   'NotoSansSC-Black.otf': 'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/SubsetOTF/SC/NotoSansSC-Black.otf',
   'ZCOOLQingKeHuangYou-Regular.ttf': 'https://raw.githubusercontent.com/google/fonts/main/ofl/zcoolqingkehuangyou/ZCOOLQingKeHuangYou-Regular.ttf',
@@ -30,7 +31,7 @@ export function run(args, cwd) {
   });
 }
 
-async function ensureFonts() {
+async function ensureFonts(workdir) {
   await mkdir(FONT_DIR, { recursive: true });
   await Promise.all(Object.entries(FONTS).map(async ([name, url]) => {
     const file = path.join(FONT_DIR, name);
@@ -39,6 +40,9 @@ async function ensureFonts() {
     if (!response.ok) throw new Error(`viral_font_${response.status}`);
     await writeFile(file, Buffer.from(await response.arrayBuffer()));
   }));
+  // A Windows drive letter breaks a filter graph, so libass gets a relative folder.
+  await mkdir(path.join(workdir, 'fonts'), { recursive: true });
+  await Promise.all(Object.keys(FONTS).map((name) => copyFile(path.join(FONT_DIR, name), path.join(workdir, 'fonts', name))));
 }
 
 // ---------- ASS drawing helpers
@@ -215,8 +219,8 @@ function drawCard(sheet, cut, plan) {
       sheet.text(at, end, x + w / 2, 397 + index * 120, message.text, { size: 54, color: message.me ? C.white : C.ink, max: w - 40, pop: true });
     });
   } else {
-    sheet.box(start, end, 50, 200, 620, 640, 40, C.white, { pop: true });
-    sheet.box(start, end, 50, 200, 620, 112, 40, C.blue, { layer: 4, pop: true });
+    sheet.box(start, end, 50, 200, 620, 640, 40, C.white);
+    sheet.box(start, end, 50, 200, 620, 112, 40, C.blue, { layer: 4 });
     sheet.text(start, end, 86, 256, plan.brand?.name || '', { size: 52, align: 4, max: 540 });
     sheet.text(start, end, 86, 372, visual.title, { size: 68, color: C.ink, align: 4, max: 540 });
     const lines = visual.lines.slice(0, 3);
@@ -272,7 +276,7 @@ function soundEffects({ cuts, captions, total }) {
 
 /** takes[i] = {file, beats}, broll = {id: file}, coverFile, cta = {file, seconds}, music = file */
 export async function composeAd({ plan, takes, broll, coverFile, cta, music, workdir }) {
-  await ensureFonts();
+  await ensureFonts(workdir);
   const timeline = buildTimeline(plan, takes, cta.seconds);
   const { cuts, captions, voices, ctaStart, total } = timeline;
   const at = (name) => path.join(workdir, name);
@@ -299,7 +303,7 @@ export async function composeAd({ plan, takes, broll, coverFile, cta, music, wor
     await run([...input, '-an', '-vf', filter, '-frames:v', String(frames), '-r', String(FPS), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '14', file], workdir);
     files.push(file);
   }
-  await writeFile(at('cuts.txt'), files.map((file) => `file '${file}'`).join('\n'));
+  await writeFile(at('cuts.txt'), files.map((file) => `file '${path.basename(file)}'`).join('\n'));
 
   const sheet = createSheet();
   drawCover(sheet, plan, cuts[0].end);
@@ -321,16 +325,16 @@ export async function composeAd({ plan, takes, broll, coverFile, cta, music, wor
   const audioInputs = voices.flatMap((voice) => ['-i', takes[voice.index].file]);
   const count = voices.length;
   const graph = [
-    `[0:v]ass=overlay.ass:fontsdir=${FONT_DIR}[v]`,
+    `[0:v]ass=overlay.ass:fontsdir=fonts[v]`,
     ...voices.map((voice, index) => `[${index + 1}:a]atrim=${voice.from.toFixed(3)}:${voice.to.toFixed(3)},asetpts=PTS-STARTPTS,atempo=${SPEED},aresample=44100,adelay=${Math.round(voice.offset * 1000)}:all=1[a${index}]`),
     `[${count + 1}:a]asetpts=PTS-STARTPTS,atempo=${VOICE_SPEED},aresample=44100,adelay=${Math.round(ctaStart * 1000)}:all=1[a${count}]`,
     `${Array.from({ length: count + 1 }, (_, index) => `[a${index}]`).join('')}amix=${count + 1}:normalize=0,highpass=f=80,loudnorm=I=-15:TP=-2,aresample=44100,apad,atrim=0:${total.toFixed(3)},asplit[voice][key]`,
-    `[${count + 2}:a]aresample=44100,atrim=0:${total.toFixed(3)},volume=0.55,afade=t=out:st=${(total - 0.6).toFixed(3)}:d=0.6[music]`,
+    `[${count + 2}:a]aresample=44100,aloop=loop=-1:size=2147483647,atrim=0:${total.toFixed(3)},volume=0.55,afade=t=out:st=${(total - 0.6).toFixed(3)}:d=0.6[music]`,
     '[music][key]sidechaincompress=threshold=0.03:ratio=7:attack=15:release=260[bed]',
     `[${count + 3}:a]volume=0.5[sfx]`,
     `[voice][bed][sfx]amix=3:normalize=0:duration=first,loudnorm=I=-14:TP=-1.5,aresample=48000[a]`,
   ].join(';');
-  await run(['-f', 'concat', '-safe', '0', '-i', at('cuts.txt'), ...audioInputs, '-i', cta.file, '-stream_loop', '-1', '-i', music, '-i', at('sfx.wav'),
+  await run(['-f', 'concat', '-safe', '0', '-i', at('cuts.txt'), ...audioInputs, '-i', cta.file, '-i', music, '-i', at('sfx.wav'),
     '-filter_complex', graph, '-map', '[v]', '-map', '[a]', '-t', total.toFixed(3), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', at('final.mp4')], workdir);
   await run(['-ss', Math.max(0, cuts[0].end - 0.12).toFixed(3), '-i', at('final.mp4'), '-frames:v', '1', '-q:v', '2', at('cover.jpg')], workdir);
