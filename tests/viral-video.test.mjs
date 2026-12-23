@@ -156,9 +156,21 @@ test('a whole job shoots every scene once with one presenter', async () => {
   assert.equal(result.mediaGeneration.shots.length, 6);
 });
 
+test('sound is ready before anything expensive is shot', async () => {
+  let tries = 0;
+  const down = fakes({ composeMusic: async () => { tries += 1; throw new Error('gemini_no_music'); } });
+  await assert.rejects(renderFullVideo({ id: 'test-music', brief: '' }, [], undefined, { mediaEnv: env, api: down.api }), /gemini_no_music/);
+  assert.equal(tries, 3);
+  assert.equal(down.shots.length, 0);
+  let once = 0;
+  const flaky = fakes({ composeMusic: async () => { once += 1; if (once === 1) throw new Error('gemini_no_music'); return { data: Buffer.from('mp3'), type: 'audio/mpeg' }; } });
+  await renderFullVideo({ id: 'test-flaky', brief: '' }, [], undefined, { mediaEnv: env, api: flaky.api });
+  assert.equal(flaky.shots.length, 6);
+});
+
 test('a bad take is shot once more and then the job fails openly', async () => {
   let presenter = 0;
-  const { api } = fakes({ listen: async () => { presenter += 1; return { language: 'cmn', text: '别的话', pinyin: '', phrases: [] }; } });
+  const { api } = fakes({ listen: async ({ media }) => { if (media.type === 'audio/wav') return { text: '现在', phrases: [{ start: 0, end: 1 }] }; presenter += 1; return { language: 'cmn', text: '别的话', pinyin: '', phrases: [] }; } });
   await assert.rejects(renderFullVideo({ id: 'test-bad', brief: '' }, [], undefined, { mediaEnv: env, api }), /viral_presenter_line_not_spoken/);
   assert.equal(presenter, 2);
 });
