@@ -2,7 +2,7 @@
 // once in a visible window; it runs only studio5 on a brief from this folder,
 // each time test-request.json names a new run, and stops by itself.
 //   node worker/flow/test-loop.mjs <output folder>
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -26,6 +26,14 @@ export function decide(request, { finished, spent, runs, hours }) {
   return { run: request.run, brief: request.brief };
 }
 
+/** One line Claude can read from afar: no accounts, no paths. */
+export function statusLine(state, { run, spent, manifest, now = new Date() }) {
+  const steps = manifest?.steps ?? [];
+  const last = String(steps.at(-1)?.step ?? steps.at(-1)?.name ?? '').replace(/[^\w-]/g, '').slice(0, 40);
+  return [now.toISOString(), state, run ? `run=${run}` : '', `points=${spent}/${LIMITS.points}`,
+    manifest?.status ? `status=${manifest.status}` : '', steps.length ? `steps=${steps.length}` : '', last ? `last=${last}` : ''].filter(Boolean).join(' | ');
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const root = path.resolve(process.argv[2] ?? 'studio5-output');
   const repo = path.join(HERE, '..', '..');
@@ -36,21 +44,41 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const show = (program, args) => spawnSync(program, args, { cwd: repo, stdio: 'inherit', windowsHide: true }).status;
   const otherRun = () => process.platform === 'win32' && Number(spawnSync('powershell', ['-NoProfile', '-Command',
     "@(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like '*studio5.mjs*' }).Count"], { encoding: 'utf8', windowsHide: true }).stdout) > 0;
+  // Best effort: a failed report must never stop the shoot.
+  let known = false;
+  const report = (state, run) => {
+    const spent = spentIn(root);
+    const notes = statusLine(state, { run, spent, manifest: run ? read(path.join(root, run, 'manifest.json')) : null });
+    const gh = (...args) => spawnSync('gh', ['release', ...args, '-R', REPO], { windowsHide: true, timeout: 60_000 }).status === 0;
+    known ||= gh('view', 'studio5-status') || gh('create', 'studio5-status', '--draft', '--title', 'studio5 internal test status', '--notes', notes);
+    if (known) gh('edit', 'studio5-status', '--notes', notes);
+  };
+  const shoot = (args, run) => new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { cwd: repo, stdio: 'inherit', windowsHide: true });
+    const timer = setInterval(() => report('shooting', run), 3 * 60_000);
+    const end = (code) => { clearInterval(timer); resolve(code); };
+    child.on('error', () => end(1));
+    child.on('close', end);
+  });
+  report('started');
   let waiting = '';
+  let lastReport = Date.now();
   for (;;) {
     spawnSync('git', ['pull', '--ff-only', '--quiet'], { cwd: repo, windowsHide: true });
     const next = decide(read(path.join(HERE, 'test-request.json')), {
       finished: (name) => tried.has(name) || read(path.join(root, name, 'manifest.json'))?.status === 'DONE',
       spent: spentIn(root), runs: tried.size, hours: (Date.now() - started) / 3_600_000,
     });
-    if (next.stop) { say(`结束：${next.stop}`); break; }
+    if (next.stop) { say(`结束：${next.stop}`); report('stopped'); break; }
     const reason = next.wait ? '等 Claude 看片和修改，不用操作' : otherRun() ? '另一个窗口正在拍，等它结束' : '';
-    if (reason) { if (reason !== waiting) say(reason); waiting = reason; await sleep(60); continue; }
+    if (reason) { if (reason !== waiting) say(reason); if (reason !== waiting || Date.now() - lastReport > 10 * 60_000) { report(next.wait ? 'waiting' : 'other-window-shooting'); lastReport = Date.now(); } waiting = reason; await sleep(60); continue; }
     waiting = '';
     tried.add(next.run);
     say(`开始试拍 ${next.run}，已用 ${spentIn(root)} 点，上限 ${LIMITS.points}`);
+    report('shooting', next.run);
     const output = path.join(root, next.run);
-    const code = show(process.execPath, [path.join(HERE, 'studio5.mjs'), path.join(HERE, 'examples', `${next.brief}.json`), output]);
+    const code = await shoot([path.join(HERE, 'studio5.mjs'), path.join(HERE, 'examples', `${next.brief}.json`), output], next.run);
+    report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run);
     const tag = `studio5-${next.run}`;
     const files = ['manifest.json', 'plan.json', ...(code === 0 ? ['final.mp4', 'cover.jpg'] : [])].map((name) => path.join(output, name)).filter(existsSync);
     if (spawnSync('gh', ['release', 'view', tag, '-R', REPO], { windowsHide: true }).status !== 0) show('gh', ['release', 'create', tag, '--draft', '--title', `studio5 internal test ${next.run}`, '--notes', 'Internal test, do not publish', '-R', REPO]);
