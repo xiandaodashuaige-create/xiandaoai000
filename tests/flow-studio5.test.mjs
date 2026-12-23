@@ -136,3 +136,10 @@ test('an old video from the library is not accepted as a new clip', async () => 
   assert.equal(manifest.status, 'FAILED');
   assert.match(manifest.error, /A2:OLD_VIDEO/);
 });
+
+test('one job stops at its points limit', async () => {
+  const { output, tools, shots } = await setup();
+  const manifest = await flowVideo({ ...job, maxPoints: 40 }, output, tools, quiet);
+  assert.equal(shots.length, 3); // 5 + 5 + 5, a fourth could pass 40
+  assert.match(manifest.error, /flow_points_limit/);
+});

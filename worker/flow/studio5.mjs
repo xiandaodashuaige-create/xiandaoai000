@@ -2,7 +2,7 @@
 // edit as the Gemini route, but every clip is shot by Google Flow on the
 // owner's own computer. The existing studio4 stays untouched as the fallback.
 //   node worker/flow/studio5.mjs <job.json> <output folder>
-// job.json: { "brief": string, "market": "MY", "customer": string, "presenterTier": "original" | "lite" }
+// job.json: { "brief": string, "market": "MY", "customer": string, "presenterTier": "original" | "lite", "maxPoints": 200 }
 // FLOW_RUNNER_DIR points at the local flow-runner folder.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -127,6 +127,8 @@ export function localTools(runner, { customer, market }) {
       if (!email) throw new Error('flow_account_not_configured');
       const file = path.join(folder, 'prompt.txt');
       await writeFile(file, prompt);
+      // One Chrome profile, one job at a time: customer orders go first.
+      while ((await readdir(path.join(runner, 'jobs')).catch(() => [])).length) await new Promise((resolve) => setTimeout(resolve, 15_000));
       const flow = async (...args) => {
         const before = new Set(await readdir(folder));
         await command(process.execPath, [path.join(runner, 'flow-runner.mjs'), ...args, '--expect-email', email, '--out', folder], { cwd: runner });
@@ -191,6 +193,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     if (done?.prompt === prompt && await exists(done.file)) { used.add(done.hash); manifest.steps.push({ name, reused: true, points: done.points }); return done; }
     let code;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
+      if (manifest.steps.reduce((sum, step) => sum + step.points, 0) + POINTS[tier] > (Number(job.maxPoints) || 200)) throw new Error('flow_points_limit');
       const result = await tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl });
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
