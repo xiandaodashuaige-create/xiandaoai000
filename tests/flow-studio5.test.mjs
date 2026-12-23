@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import ffmpegPath from 'ffmpeg-static';
 import { spawnSync } from 'node:child_process';
-import { flowVideo, phrasesFor, presenterText, speechFrom } from '../worker/flow/studio5.mjs';
+import { extendText, flowVideo, phrasesFor, presenterText, speechFrom } from '../worker/flow/studio5.mjs';
 
 const P = { kind: 'presenter' };
 const line = '每天早上赶着去打卡，画眼线刷睫毛，真的让人特别心累。';
@@ -30,9 +30,15 @@ async function setup(overrides = {}) {
   make(['-f', 'lavfi', '-i', 'color=c=0x808080:s=180x320:r=30:d=4', '-f', 'lavfi', '-i', "sine=f=440:d=4,volume='if(between(t,1.2,1.6)+between(t,2.3,2.7)+gt(t,3.6),0,1)':eval=frame", '-shortest', talk]);
   make(['-f', 'lavfi', '-i', 'sine=f=440:d=1', voice]);
   const shots = [];
+  const copy = async () => {
+    // Real clips are never byte-identical; a trailing note makes each one unique.
+    const file = path.join(root, `shot-${shots.length}.mp4`);
+    await writeFile(file, Buffer.concat([await readFile(talk), Buffer.from(`\0\0\0\x0cfree${String(shots.length).padStart(4, '0')}`, 'latin1')]));
+    return file;
+  };
   const tools = {
     ask: async ({ prompt }) => (prompt.includes('INVENTED FACTS') ? { unsupported: [] } : plan()),
-    shoot: async (prompt) => { shots.push(prompt); return { status: 'DONE', file: talk, approvals: [{ points: 5 }] }; },
+    shoot: async (prompt, _folder, options) => { shots.push({ prompt, ...options }); return { status: 'DONE', file: await copy(), chatUrl: 'chat', approvals: [{ points: 5 }] }; },
     score: async () => 0.95,
     voice: async (_text, output) => writeFile(output, await readFile(voice)),
     music: async () => voice,
@@ -43,11 +49,30 @@ async function setup(overrides = {}) {
 const quiet = { log: () => {} };
 const job = { brief: '产品：美睫，上班也合适' };
 
-test('silences become the timing of each clause', () => {
-  const speech = speechFrom('silence_start: 1.2\nsilence_end: 1.6 | x\nsilence_start: 3.6', 4);
-  assert.deepEqual(speech, [{ start: 0, end: 1.2 }, { start: 1.6, end: 3.6 }]);
-  assert.deepEqual(phrasesFor('早上好，今天真累。', speech).map((part) => part.text), ['早上好', '今天真累']);
-  assert.equal(phrasesFor('早上好今天真累', speech).map((part) => part.text).join(''), '早上好今天真累');
+// A tone switched on in the given stretches, over steady room noise.
+function sound(seconds, on, noise) {
+  let seed = 7;
+  return Int16Array.from({ length: seconds * 16000 }, (_, index) => {
+    const t = index / 16000;
+    seed = (seed * 16807) % 2147483647;
+    const voice = on.some(([from, to]) => t >= from && t < to) ? 9000 * Math.sin(2 * Math.PI * 440 * t) : 0;
+    return voice + noise * (seed / 1073741823.5 - 1);
+  });
+}
+
+test('spoken parts are found in a quiet room and on a noisy street', () => {
+  for (const noise of [5, 900]) {
+    const speech = speechFrom(sound(4, [[0.3, 1.2], [1.6, 3.6]], noise));
+    assert.equal(speech.length, 2);
+    [0.3, 1.2, 1.6, 3.6].forEach((want, index) => assert.ok(Math.abs([speech[0].start, speech[0].end, speech[1].start, speech[1].end][index] - want) < 0.08));
+  }
+  assert.deepEqual(speechFrom(sound(3, [], 900)), []);
+});
+
+test('each spoken part gets its own words', () => {
+  const parts = [{ start: 0.2, end: 2.6 }, { start: 2.9, end: 4.8 }, { start: 5.1, end: 5.9 }];
+  assert.deepEqual(phrasesFor('老板，你只管专心做好服务。写广告、回消息这些事，交给它来盯！', parts).map((part) => part.text), ['老板你只管专心做好服务', '写广告回消息这些事', '交给它来盯']);
+  assert.equal(phrasesFor('早上好今天真累', parts).map((part) => part.text).join(''), '早上好今天真累');
 });
 
 test('a whole ad is finished from Flow clips and the points are added up', { timeout: 240_000 }, async () => {
@@ -57,6 +82,10 @@ test('a whole ad is finished from Flow clips and the points are added up', { tim
   assert.equal(shots.length, 8); // 4 presenter, 3 scenes, 1 cover
   assert.equal(manifest.usage.flowPoints, 40);
   assert.ok(manifest.seconds > 8);
+  // The presenter is one conversation on the original model; scenes use Lite.
+  assert.deepEqual(shots.slice(0, 4).map((shot) => [shot.chatUrl ?? null, shot.maxPoints]), [[null, 30], ['chat', 30], ['chat', 30], ['chat', 30]]);
+  assert.equal(shots[1].prompt, extendText(plan().segments[1]));
+  assert.ok(shots.slice(4).every((shot) => shot.maxPoints === 7 && /Lite/.test(shot.prompt)));
   // Started again after a crash: nothing is shot or charged a second time.
   const again = await flowVideo(job, output, tools, quiet);
   assert.equal(again.status, 'DONE', again.error);
@@ -99,4 +128,11 @@ test('the presenter is told the exact line and never to add text', () => {
   const text = presenterText(plan(), plan().segments[0]);
   assert.ok(text.includes(`「${line}」`));
   assert.match(text, /不要任何字幕/);
+});
+
+test('an old video from the library is not accepted as a new clip', async () => {
+  const { output, tools, talk } = await setup();
+  const manifest = await flowVideo(job, output, { ...tools, shoot: async () => ({ status: 'DONE', file: talk, approvals: [{ points: 5 }] }) }, quiet);
+  assert.equal(manifest.status, 'FAILED');
+  assert.match(manifest.error, /A2:OLD_VIDEO/);
 });

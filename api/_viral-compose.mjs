@@ -219,8 +219,8 @@ function drawCard(sheet, cut, plan) {
       sheet.text(at, end, x + w / 2, 397 + index * 120, message.text, { size: 54, color: message.me ? C.white : C.ink, max: w - 40, pop: true });
     });
   } else {
-    sheet.box(start, end, 50, 200, 620, 640, 40, C.white, { pop: true });
-    sheet.box(start, end, 50, 200, 620, 112, 40, C.blue, { layer: 4, pop: true });
+    sheet.box(start, end, 50, 200, 620, 640, 40, C.white);
+    sheet.box(start, end, 50, 200, 620, 112, 40, C.blue, { layer: 4 });
     sheet.text(start, end, 86, 256, plan.brand?.name || '', { size: 52, align: 4, max: 540 });
     sheet.text(start, end, 86, 372, visual.title, { size: 68, color: C.ink, align: 4, max: 540 });
     const lines = visual.lines.slice(0, 3);
