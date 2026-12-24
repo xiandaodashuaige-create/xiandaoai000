@@ -172,7 +172,7 @@ test('the Chrome profile that holds the wanted account is found and kept', async
     fs.writeFileSync(path.join(arg('--out'), Date.now() + '-' + process.pid + '-result.json'), JSON.stringify(ok ? { status: 'DONE', file: 'x.mp4', projectUrl: 'project' } : { status: 'FAILED', error: { code: 'WRONG_ACCOUNT' } }));`);
   const saved = { ...process.env };
   try {
-    Object.assign(process.env, { FLOW_ACCOUNT: 'owner@example.com', FLOW_PROFILES: [path.join(root, 'missing'), first, second].join(';') });
+    Object.assign(process.env, { FLOW_TABS: '0', FLOW_ACCOUNT: 'owner@example.com', FLOW_PROFILES: [path.join(root, 'missing'), first, second].join(';') });
     const tools = localTools(root, { customer: 'c', market: 'MY' });
     assert.equal((await tools.shoot('a', path.join(root, 'clip'), { maxPoints: 7 })).status, 'DONE');
     assert.equal((await tools.shoot('b', path.join(root, 'clip'), { maxPoints: 7 })).status, 'DONE');
@@ -213,7 +213,7 @@ const withEnv = async (values, work) => {
 
 test('an account that runs out is replaced and the presenter starts again on the next one', { timeout: 240_000 }, async () => {
   const root = await runnerWith({ dryAfter: 2 });
-  await withEnv({ FLOW_ACCOUNTS: 'a@example.com;b@example.com', FLOW_PROFILES: `${path.join(root, 'p1')};${path.join(root, 'p2')}` }, async () => {
+  await withEnv({ FLOW_TABS: '0', FLOW_ACCOUNTS: 'a@example.com;b@example.com', FLOW_PROFILES: `${path.join(root, 'p1')};${path.join(root, 'p2')}` }, async () => {
     const { output, tools } = await setup();
     const manifest = await flowVideo(job, output, { ...tools, shoot: localTools(root, { customer: 'c', market: 'MY' }).shoot }, quiet);
     assert.equal(manifest.status, 'DONE', manifest.error);
@@ -227,7 +227,7 @@ test('an account that runs out is replaced and the presenter starts again on the
 
 test('with every account empty the job stops and says when points return', async () => {
   const root = await runnerWith({ dryAfter: 0 });
-  await withEnv({ FLOW_ACCOUNTS: 'a@example.com', FLOW_PROFILES: path.join(root, 'p1') }, async () => {
+  await withEnv({ FLOW_TABS: '0', FLOW_ACCOUNTS: 'a@example.com', FLOW_PROFILES: path.join(root, 'p1') }, async () => {
     const { output, tools } = await setup();
     const manifest = await flowVideo(job, output, { ...tools, shoot: localTools(root, { customer: 'c', market: 'MY' }).shoot }, quiet);
     assert.match(manifest.error, /flow_no_points:剩 2 点，2026-12-23 14:43 UTC 刷新/);

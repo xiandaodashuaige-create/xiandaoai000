@@ -3,7 +3,7 @@
 // which opens and closes Chrome for every clip and films one at a time.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const HOME = 'https://flow.google.com/';
@@ -49,17 +49,40 @@ function chromePath() {
 }
 
 /** Starts the profile's Chrome off screen and connects to it. */
-export async function openChrome({ chromium, profile, port = 9444, downloads }) {
+export async function openChrome({ chromium, profile, downloads }) {
+  // Windows keeps blocks of ports for itself, so a fixed port may never open.
+  // Chrome picks a free one and writes it into this file of the profile.
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  rmSync(portFile, { force: true });
   const child = spawn(chromePath(), [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble',
     '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
-    `--remote-debugging-port=${port}`, '--window-position=-3000,-3000', '--window-size=1440,900', 'about:blank'], { stdio: 'ignore' });
+    '--remote-debugging-port=0', '--window-position=-3000,-3000', '--window-size=1440,900', 'about:blank'], { stdio: 'ignore' });
   child.on('error', () => {});
   let browser;
-  for (let i = 0; i < 30 && !browser; i += 1) { await sleep(700); browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(() => null); }
-  if (!browser) { child.kill(); throw fault('CDP_FAIL', 'Chrome did not answer; its profile may be open elsewhere'); }
+  let why = '';
+  for (let i = 0; i < 60 && !browser; i += 1) {
+    await sleep(700);
+    const port = existsSync(portFile) ? Number(readFileSync(portFile, 'utf8').split('\n')[0]) : 0;
+    if (!port) { why = 'no port opened'; continue; }
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch((error) => { why = String(error.message).split('\n')[0]; return null; });
+  }
+  if (!browser) {
+    // Chrome hands over to a window that already has this profile and quits.
+    const handed = child.exitCode !== null;
+    child.kill();
+    throw fault('CDP_FAIL', handed ? 'a Chrome window of this profile is already open; close it' : `Chrome did not answer: ${why.slice(0, 120)}`);
+  }
   const context = browser.contexts()[0];
   mkdirSync(downloads, { recursive: true });
-  return { context, close: async () => { await Promise.race([browser.close().catch(() => {}), sleep(5000)]); child.kill(); await sleep(1500); } };
+  // The profile stays locked until its Chrome is really gone.
+  const gone = new Promise((resolve) => { child.once('exit', resolve); });
+  return { context, close: async () => {
+    const cdp = await browser.newBrowserCDPSession().catch(() => null);
+    await Promise.race([cdp?.send('Browser.close').catch(() => {}), sleep(3000)]);
+    if (await Promise.race([gone.then(() => false), sleep(6000).then(() => true)])) { child.kill(); await Promise.race([gone, sleep(3000)]); }
+    await Promise.race([browser.close().catch(() => {}), sleep(2000)]);
+    await sleep(2000);
+  } };
 }
 
 /** `context` is a signed-in browser context; `pace` shortens waits in tests. */
@@ -69,7 +92,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
 
   const settle = async (page) => {
     for (let i = 0; i < 6; i += 1) {
-      const skip = page.getByRole('button', { name: /^(跳过|略過|Skip|知道了|Got it|关闭|Close|Dismiss|Continue|Get started|开始使用|继续)$/i }).first();
+      const skip = page.getByRole('button', { name: /^(跳过|略過|Skip|知道了|Got it|关闭|Close|Dismiss)$/i }).first();
       if (await shown(skip)) await skip.click({ force: true }).catch(() => {});
       else if (await page.locator('.walkthrough-click-shield').count().catch(() => 0)) await page.keyboard.press('Escape').catch(() => {});
       else break;
@@ -77,6 +100,20 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
     }
   };
   const go = async (page, url, ms = 4000) => { await page.goto(url, { waitUntil: 'domcontentloaded' }); await rest(page, ms); };
+  // A profile that has not used Flow yet lands on the public front page.
+  const enter = async (page) => {
+    await go(page, HOME, 4000);
+    const door = page.getByText(/^\s*(使用\s*Google Flow\s*(创建|創作|建立)|Create with (Google )?Flow)\s*$/i).first();
+    if (await shown(door)) {
+      const popup = context.waitForEvent('page', { timeout: Math.max(300, 8000 * pace) }).catch(() => null);
+      await door.click({ timeout: 10_000 });
+      await rest(page, 7000);
+      const opened = await popup;
+      if (opened) { const url = opened.url(); await opened.close().catch(() => {}); await go(page, url, 5000); }
+      if (await shown(door)) throw fault('NOT_LOGGED_IN', 'still on the front page after the entry button');
+    }
+    signedIn(page);
+  };
   const signedIn = (page) => { if (/accounts\.google\.com/.test(page.url())) throw fault('NOT_LOGGED_IN', 'not signed in'); };
   const account = async (page) => {
     const label = await page.locator('[aria-label*="Google 账号"], [aria-label*="Google Account"]').first().getAttribute('aria-label', { timeout: 15_000 }).catch(() => '') || '';
@@ -87,8 +124,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
     if (found?.toLowerCase() !== email.toLowerCase()) throw fault('WRONG_ACCOUNT', 'this Chrome holds another account');
   };
   const newProject = (page) => alone(async () => {
-    await go(page, HOME, 4000);
-    signedIn(page);
+    await enter(page);
     if (!projectBase(page.url())) {
       const create = page.getByText(/^\s*(add\w*\s*)?(新建项目|新增專案|建立專案|New project|Create project)\s*$/i).first();
       await settle(page);
@@ -156,6 +192,15 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
     }
     throw fault('DOWNLOAD_FAIL', 'the clip is made but could not be downloaded');
   });
+
+  /** Leaves what the pages said and looked like, without the account name. */
+  const explain = async (page, media, error, folder) => {
+    const buttons = await page.$$eval('button, [role="button"], a, [contenteditable="true"], textarea', (all) => all.map((one) => `${one.tagName} ${one.getAttribute('aria-label') ?? ''} | ${(one.innerText || one.getAttribute('placeholder') || '').replace(/\s+/g, ' ').slice(0, 60)}`).slice(0, 120)).catch(() => []);
+    const report = [error.code, error.message, page.url(), '--- buttons', ...buttons, '--- page', (await bodyOf(page)).slice(-3000), '--- media', media?.url() ?? '', media ? (await bodyOf(media)).slice(-1500) : ''].join('\n');
+    writeFileSync(path.join(folder, 'why.txt'), report.replace(/[\w.+-]+@[\w.-]+/g, '<mail>'));
+    if (media) await media.screenshot({ path: path.join(folder, 'why-media.png') }).catch(() => {});
+    await page.screenshot({ path: path.join(folder, 'why.png') }).catch(() => {});
+  };
 
   /** Makes one clip. Never throws: the outcome has the runner's own shape. */
   async function shoot(prompt, folder, { project = null, chat = null, maxPoints, timeoutMs = 12 * 60_000 }) {
@@ -245,11 +290,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
       result.status = 'FAILED';
       result.error = { code: error.code && /^[A-Z_]+$/.test(error.code) ? error.code : 'ERROR', message: String(error.message).split('\n')[0].slice(0, 300) };
       if (error.agentText) result.agentText = error.agentText.slice(0, 1500);
-      const buttons = await page.$$eval('button, [role="button"], a, [contenteditable="true"], textarea', (all) => all.map((one) => `${one.tagName} ${one.getAttribute('aria-label') ?? ''} | ${(one.innerText || one.getAttribute('placeholder') || '').replace(/\s+/g, ' ').slice(0, 60)}`).slice(0, 120)).catch(() => []);
-      const report = [result.error.code, result.error.message, page.url(), '--- buttons', ...buttons, '--- page', (await bodyOf(page)).slice(-3000), '--- media', media?.url() ?? '', media ? (await bodyOf(media)).slice(-1500) : ''].join('\n');
-      writeFileSync(path.join(folder, 'why.txt'), report.replace(/[\w.+-]+@[\w.-]+/g, '<mail>'));
-      if (media) await media.screenshot({ path: path.join(folder, 'why-media.png') }).catch(() => {});
-      await page.screenshot({ path: path.join(folder, 'why.png') }).catch(() => {});
+      await explain(page, media, result.error, folder);
     } finally {
       result.seconds = Math.round((Date.now() - from) / 1000);
       writeFileSync(path.join(folder, `${new Date().toISOString().replace(/[:.]/g, '-')}-result.json`), JSON.stringify(result, null, 2));
@@ -260,9 +301,12 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
   }
 
   /** Confirms the account before anything is sent. */
-  async function verify() {
+  async function verify(folder) {
     const page = await context.newPage();
-    try { await go(page, HOME, 3000); signedIn(page); await check(page); } finally { await page.close().catch(() => {}); }
+    try { await enter(page); await check(page); } catch (error) {
+      if (folder) await explain(page, null, error, folder).catch(() => {});
+      throw error;
+    } finally { await page.close().catch(() => {}); }
   }
   return { shoot, verify, close };
 }

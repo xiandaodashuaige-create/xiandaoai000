@@ -138,14 +138,15 @@ export function localTools(runner, { customer, market }) {
   const accounts = list(process.env.FLOW_ACCOUNTS || process.env.FLOW_ACCOUNT);
   const profileOf = new Map();
   const skipped = new Map();
-  // One Chrome stays open for the whole film and works in several tabs. When it
-  // can not be opened, the older one-clip-at-a-time runner does the work.
+  // One Chrome stays open for the whole film and works in several tabs. When this
+  // is switched off (FLOW_TABS=0), the older one-at-a-time runner does the work.
   let tabs = null;
-  let tabsWork = Boolean(profiles.length) && process.env.FLOW_TABS !== '0';
+  const tabsWork = Boolean(profiles.length) && process.env.FLOW_TABS !== '0';
+  let broken = null; // opening failed twice: say so at once instead of trying for every clip
   const saving = turnstile();
   const runnerTurn = turnstile();
   const opening = turnstile();
-  const openTabs = (owner, email) => opening(async () => {
+  const openTabs = (owner, email, folder) => opening(async () => {
     if (tabs?.owner === owner) return tabs;
     if (tabs) { await tabs.close(); tabs = null; }
     const { chromium } = createRequire(path.join(runner, 'package.json'))('playwright');
@@ -153,7 +154,7 @@ export function localTools(runner, { customer, market }) {
       if (!(await exists(profile))) continue;
       const chrome = await openChrome({ chromium, profile, downloads: path.join(os.tmpdir(), 'studio5-downloads') });
       const found = flowTabs({ ...chrome, email, log: (text) => console.log(text) });
-      try { await found.verify(); } catch (error) {
+      try { await found.verify(folder); } catch (error) {
         await chrome.close();
         if (['WRONG_ACCOUNT', 'NOT_LOGGED_IN'].includes(error.code)) continue;
         throw error;
@@ -206,7 +207,7 @@ export function localTools(runner, { customer, market }) {
         let result;
         if (tabsWork) {
           try {
-            const open = await openTabs(owner, email);
+            const open = await openTabs(owner, email, folder).catch((error) => { if (broken) throw broken; console.log(`Chrome 没打开，再试一次：${error.message}`); return openTabs(owner, email, folder).catch((again) => { broken = again; throw again; }); });
             if (!open) { skipped.set(owner, null); continue; }
             // Every lane keeps its own project, so clips can not be mixed up.
             const project = lane ? state.lanes?.[lane] : state.projectUrl;
@@ -219,10 +220,7 @@ export function localTools(runner, { customer, market }) {
             if (result.status !== 'DONE' && outOfPoints(result)) { empty = result; skipped.set(owner, result); continue; }
             return { ...result, owner };
           } catch (error) {
-            console.log(`多窗口拍摄打不开，改回一个一个拍：${String(error.message).split('\n')[0]}`);
-            tabsWork = false;
-            await tabs?.close();
-            tabs = null;
+            return { status: 'FAILED', error: { code: 'CHROME_FAILED', message: `${error.code ?? ''} ${String(error.message).split('\n')[0]}`.trim() } };
           }
         }
         for (const profile of profileOf.has(owner) ? [profileOf.get(owner)] : profiles.length ? profiles : [null]) {

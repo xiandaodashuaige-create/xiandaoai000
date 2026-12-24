@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'xiandaodashuaige-create/lulian-ai-beauty-ads';
-export const LIMITS = { points: 1000, perRun: 200, runs: 6, hours: 10 };
+export const LIMITS = { points: 1000, perRun: 200, runs: 20, hours: 10 };
 const read = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 
 export const spentIn = (root) => (existsSync(root) ? readdirSync(root) : [])
@@ -89,6 +89,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   };
   report('started');
   let waiting = '';
+  let logins = 0;
   let lastReport = Date.now();
   for (;;) {
     spawnSync('git', ['pull', '--ff-only', '--quiet'], { cwd: repo, windowsHide: true, timeout: 120_000 });
@@ -114,8 +115,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run);
     const files = ['manifest.json', 'plan.json', ...(code === 0 ? ['final.mp4', 'cover.jpg'] : [])].map((name) => path.join(output, name)).filter((file) => existsSync(file));
     // What the page looked like when a clip went wrong, newest clip last.
-    const manifest = read(path.join(output, 'manifest.json'));
-    for (const step of new Set((manifest?.steps ?? []).filter((item) => item.status && item.status !== 'DONE').map((item) => item.name).slice(-2))) {
+    const troubled = existsSync(output) ? readdirSync(output).filter((step) => existsSync(path.join(output, step, 'why.txt'))).slice(0, 3) : [];
+    for (const step of troubled) {
       for (const name of ['why.txt', 'why.png', 'why-media.png']) {
         const from = path.join(output, step, name);
         if (!existsSync(from)) continue;
@@ -128,6 +129,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run, deliver(next.run, files));
     say(code === 0 ? `${next.run} 拍完，已传给 Claude` : `${next.run} 没拍完，已把原因传给 Claude`);
     // Signing in needs the owner; the window that started this loop handles it.
-    if (code === 3) { process.exitCode = 3; break; }
+    if (code === 3) {
+      const profile = String(process.env.FLOW_PROFILES || '').split(';')[0];
+      const runner = path.join(process.env.FLOW_RUNNER_DIR || '', 'flow-runner.mjs');
+      if (!profile || !existsSync(runner) || logins >= 2) { process.exitCode = 3; break; }
+      logins += 1;
+      say('Flow 还没登录。现在打开 Chrome：请点「使用 Google Flow 创建」，登录有点数的账号，看到自己的项目页后把那个 Chrome 关掉，就会自动接着拍。');
+      spawnSync(process.execPath, [runner, 'login', '--profile', profile], { cwd: path.dirname(runner), stdio: 'inherit' });
+      tried.delete(next.run);
+    }
   }
 }

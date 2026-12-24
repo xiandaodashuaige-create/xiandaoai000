@@ -34,7 +34,8 @@ const words = {
   zh: { create: '新建项目', box: '您希望创作什么？', price: (n) => `这次会消耗 ${n} 个点数，开始生成吗？`, approve: '批准', started: '已开始生成视频', more: '更多选项', save: '下载', account: 'Google 账号：X (' },
   en: { create: 'New project', box: 'What do you want to create?', price: (n) => `This will use ${n} credits. Start generating?`, approve: 'Approve', started: 'Your video has started', more: 'More options', save: 'Download', account: 'Google Account: X (' },
 };
-async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.com', quiet = false, fails = false } = {}) {
+async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.com', quiet = false, fails = false, member = true } = {}) {
+  let entered = false;
   const browser = await chromium.launch(existsSync('/opt/pw-browsers/chromium') ? { executablePath: '/opt/pw-browsers/chromium-1243/chrome-linux64/chrome' } : {});
   t.after(() => browser.close());
   const context = await browser.newContext({ acceptDownloads: true });
@@ -45,6 +46,7 @@ async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.co
     const url = new URL(route.request().url());
     const html = (body) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><meta charset=utf-8><button aria-label="${w.account}${email})">X</button>${body}` });
     const [, kind, id, part, chat] = url.pathname.split('/');
+    if (url.pathname === '/enter') { entered = Boolean(member); return route.fulfill({ json: {} }); }
     if (url.pathname === '/new') { const name = `p${Object.keys(projects).length + 1}`; projects[name] = { videos: [{ src: `/thumb/${name}-old`, name: `${name}-old` }], chats: {} }; return route.fulfill({ json: { name } }); }
     if (url.pathname === '/send') { const { project, text } = route.request().postDataJSON(); const key = `c${Object.keys(projects[project].chats).length + 1}`; projects[project].chats[key] = { text, state: 'asked' }; return route.fulfill({ json: { key } }); }
     if (url.pathname === '/approve') {
@@ -66,6 +68,7 @@ async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.co
     }
     if (kind === 'project') return html(projects[id].videos.map((video) => `<flow-grid-tile-container style="display:block"><flow-video-tile><img src="${video.src}" width=50 height=50></flow-video-tile><button aria-label="${w.more}" onclick="this.after(this.nextElementSibling.content.cloneNode(true))">⋮</button><template><div><div role=menuitem>download ${w.save}</div><div role=menuitem onclick="const a=document.createElement('a');a.download='clip.mp4';a.href=window.URL.createObjectURL(new Blob(['${video.name}']));a.click()">720p</div></div></template></flow-grid-tile-container>`).join(''));
     if (kind === 'thumb') return route.fulfill({ status: 404, body: '' });
+    if (url.pathname === '/' && !entered) return html(`<h1>Google Flow</h1><a onclick="fetch('/enter').then(()=>location.reload())">${language === 'zh' ? '使用 Google Flow 创建' : 'Create with Google Flow'}</a>`);
     return html(`<button>Projects</button><button onclick="fetch('/new').then(r=>r.json()).then(r=>location.href='/project/'+r.name)">${w.create}</button>`);
   });
   const folder = () => mkdtempSync(path.join(os.tmpdir(), 'tab-'));
@@ -105,6 +108,8 @@ test('too dear, no price, a failed clip and a wrong account all stop without pay
   const bad = await fakeFlow(t, { fails: true });
   assert.equal((await bad.flow.shoot('clip-one of the day', bad.folder(), { maxPoints: 5 })).error.code, 'GEN_FAILED');
   assert.equal(bad.stats.approvals, 1);
+  const outside = await fakeFlow(t, { member: false });
+  await assert.rejects(outside.flow.verify(), { code: 'NOT_LOGGED_IN' });
   const other = await fakeFlow(t, { email: 'someone@gmail.com' });
   await assert.rejects(other.flow.verify(), { code: 'WRONG_ACCOUNT' });
 });
