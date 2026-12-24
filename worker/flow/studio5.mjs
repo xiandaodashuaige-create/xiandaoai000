@@ -11,7 +11,7 @@ import { access, appendFile, copyFile, mkdir, readFile, readdir, rename, statfs,
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { beatTimes, makePlan, plain, planProblems } from '../../api/_viral-plan.mjs';
+import { beatTimes, makePlan, plain, planProblems, revisePlan, styleOf } from '../../api/_viral-plan.mjs';
 import { flowTabs, openChrome, turnstile } from './flow-tabs.mjs';
 import { composeAd, run as ffmpeg } from '../../api/_viral-compose.mjs';
 
@@ -46,10 +46,10 @@ function command(program, args, { input, cwd, timeoutMs = 900_000, shell = false
 // The cheap model needs it said, or its people do not match the presenter.
 const looks = (people) => (/Chinese/i.test(people) ? '（东亚华人面孔）' : '');
 export const presenterText = (plan, segment, lite = false) => [...(lite ? [LITE] : []),
-  `${ASK}主播：${plan.presenter}，衣领夹着小麦克风。地点：${segment.setting}。状态：${segment.mood}。正面对着镜头，一开始就说话，语速快、有激情，像带货主播。`,
+  `${ASK}主播：${plan.presenter}，衣领夹着小麦克风。地点：${segment.setting}。状态：${segment.mood}。正面对着镜头，一开始就说话，${styleOf(plan).say}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
-export const extendText = (segment) => [
-  `把刚才这段视频向后延长 8 秒，直接生成，不要提问。同一个人、同样的脸、发型、衣服和领夹麦，继续对着镜头说话，语速快、有激情。状态：${segment.mood}。`,
+export const extendText = (segment, plan = {}) => [
+  `把刚才这段视频向后延长 8 秒，直接生成，不要提问。同一个人、同样的脸、发型、衣服和领夹麦，继续对着镜头说话，${plan.style && plan.style !== 'lively' ? styleOf(plan).say : '语速快、有激情'}。状态：${segment.mood}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
 // Flow keeps failing on scenes that name a messaging platform.
 export const sceneText = (plan, scene) => [LITE, `${ASK}只要画面和现场环境声，不要任何人说话、不要旁白、不要音乐。`, `场景：${scene.replace(/whats\s*app/gi, '聊天软件')}。画面里的人都是：${plan.people}${looks(plan.people)}，穿长袖上班服或工作服。`, CLEAN].join('\n');
@@ -320,7 +320,7 @@ export function localTools(runner, { customer, market }) {
 export async function flowVideo(job, output, tools, { log = console.log } = {}) {
   await mkdir(output, { recursive: true });
   const at = (...parts) => path.join(output, ...parts);
-  const manifest = { mode: 'v5', startedAt: new Date().toISOString(), steps: [], notes: [] };
+  const manifest = { mode: 'v5', startedAt: new Date().toISOString(), steps: [], notes: [], customer: job.customer ?? null };
   // Where the time went, so slow steps are found by numbers and not by guessing.
   const timed = async (name, work) => {
     const from = Date.now();
@@ -347,6 +347,20 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
   };
   const scoring = turnstile(); // the speech checker fills the memory of this computer
 
+  // A change to an earlier film keeps every clip that still fits.
+  const before = job.previous ? { plan: await readJson(path.join(job.previous, 'plan.json'), null), manifest: await readJson(path.join(job.previous, 'manifest.json'), null) } : null;
+  const kept = new Map();
+  let sameHost = false;
+  const keepClips = async (plan) => {
+    if (!before?.plan) return;
+    sameHost = before.plan.presenter === plan.presenter && (before.plan.style ?? 'lively') === (plan.style ?? 'lively');
+    for (const name of await readdir(job.previous).catch(() => [])) {
+      if (!/^[ABC]\d$/.test(name) || (name[0] === 'A' && !sameHost)) continue;
+      const old = await readJson(path.join(job.previous, name, 'clip.json'), null);
+      if (old && await exists(old.file)) kept.set(old.prompt, { ...old, host: name[0] === 'A', score: name[0] === 'A' ? before.manifest?.voiceScores?.[Number(name[1]) - 1] ?? null : null });
+    }
+  };
+
   // A clip already paid for is used again when the same job is restarted.
   const used = new Set();
   let pending = 0;
@@ -356,6 +370,14 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     await mkdir(folder, { recursive: true });
     const done = await readJson(path.join(folder, 'clip.json'), null);
     if (done?.prompt === prompt && await exists(done.file)) { used.add(done.hash); manifest.steps.push({ name, reused: true, points: done.points }); return done; }
+    const old = kept.get(prompt);
+    if (old) {
+      // Paid for with the earlier version, so it costs this one nothing.
+      used.add(old.hash);
+      manifest.steps.push({ name, reused: true, points: 0 });
+      await writeFile(path.join(folder, 'clip.json'), JSON.stringify({ ...old, points: 0 }));
+      return old;
+    }
     let code;
     let why = '';
     for (let attempt = 1; attempt <= 5; attempt += 1) {
@@ -402,15 +424,26 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
   };
 
   try {
+    // One customer's film must never be built on another's.
+    if (job.previous && (!before.manifest?.customer || before.manifest.customer !== job.customer)) throw new Error('previous_film_of_another_customer');
     let plan = await readJson(at('plan.json'), null);
+    if (!plan && before?.plan && job.revision) {
+      log('开始 改分镜');
+      const change = await timed('plan', () => revisePlan({ plan: before.plan, request: job.revision, brief: job.brief, preferences: job.preferences }, { ask: tools.ask, maxLineChars: MAX_LINE }));
+      plan = change.plan;
+      Object.assign(manifest, { understood: change.understood, changed: change.parts, lasting: change.lasting });
+      await writeFile(at('change.json'), JSON.stringify({ understood: change.understood, changed: change.parts, lasting: change.lasting }));
+      await writeFile(at('plan.json'), JSON.stringify(plan, null, 2));
+    } else if (plan && job.revision) Object.assign(manifest, await readJson(at('change.json'), {}));
     if (!plan) {
       // A storyboard that was already approved is filmed as it is.
       const problems = job.plan ? planProblems(job.plan, job.brief, MAX_LINE) : [];
       if (problems.length) throw new Error(`flow_given_plan_invalid:${problems.slice(0, 4).join('|')}`);
       if (!job.plan) log('开始 写分镜');
-      plan = job.plan ?? await timed('plan', () => makePlan({ brief: job.brief, reference: job.reference ?? null }, { ask: tools.ask, maxLineChars: MAX_LINE, drafts: 2 }));
+      plan = job.plan ?? await timed('plan', () => makePlan({ brief: job.brief, reference: job.reference ?? null, style: job.style ?? null, preferences: job.preferences ?? [], photos: job.shop ?? null }, { ask: tools.ask, maxLineChars: MAX_LINE, drafts: 2 }));
       await writeFile(at('plan.json'), JSON.stringify(plan, null, 2));
     }
+    await keepClips(plan);
     // Free local steps first, so a fault there never wastes Flow points.
     const music = await tools.music();
     const ctaFile = at('cta.wav');
@@ -431,7 +464,10 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     })());
 
     await mkdir(at('ready'), { recursive: true });
-    const faults = await timed('ready', async () => (await tools.ready?.(at('ready'))) ?? []);
+    // A change of words on the cover or the closing card needs no camera at all.
+    const lines = plan.segments.map((segment) => [extendText(segment, plan), presenterText(plan, segment, job.presenterTier === 'lite')]);
+    const allKept = lines.every((texts) => texts.some((text) => kept.has(text))) && [...Object.values(plan.broll).map((scene) => sceneText(plan, scene)), coverText(plan)].every((text) => kept.has(text));
+    const faults = allKept ? [] : await timed('ready', async () => (await tools.ready?.(at('ready'))) ?? []);
     if (faults.length) throw new Error(faults.join(' + '));
 
     // Scenes and cover do not need the presenter, so they are filmed beside her.
@@ -453,7 +489,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const lite = job.presenterTier === 'lite';
     const tier = lite ? 'lite' : 'original';
     const takes = [];
-    let chat = null;
+    // The same person goes on in her own conversation when only some lines change.
+    let chat = lite || !sameHost ? null : [...kept.values()].filter((old) => old.host && old.chatUrl).map(({ chatUrl, owner }) => ({ chatUrl, owner }))[0] ?? null;
     let restarts = 0;
     const checks = [];
     const redo = [];
@@ -462,16 +499,19 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       const segment = plan.segments[index];
       const name = `A${index + 1}`;
       const fresh = () => clip(name, presenterText(plan, segment, lite), { tier });
-      const extended = !lite && Boolean(chat?.chatUrl);
+      const old = lines[index].find((text) => kept.has(text));
+      const extended = !old && !lite && Boolean(chat?.chatUrl);
       let shot;
-      if (extended) {
-        try { shot = await clip(name, extendText(segment), { tier, ...chat }); } catch (error) {
+      if (old) shot = await clip(name, old, { tier });
+      else if (extended) {
+        try { shot = await clip(name, extendText(segment, plan), { tier, ...chat }); } catch (error) {
           if (/:ACCOUNT_CHANGED(:|$)/.test(error.message) && restarts < 2) {
             // Another account can not continue this person: start her again there.
             restarts += 1;
             manifest.notes.push(`${name} 时账号点数用完，已自动换账号，主播从第 1 段重拍`);
             for (let past = 1; past <= index; past += 1) await rename(at(`A${past}`, 'clip.json'), at(`A${past}`, `clip-old-${restarts}.json`));
             takes.length = 0;
+            for (const [text, clipKept] of kept) if (clipKept.host) kept.delete(text);
             delete manifest.qaNote;
             chat = null;
             index = -1;
@@ -492,10 +532,10 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       };
       let file = await own(shot);
       // In one conversation the next line is filmed while this one is checked.
-      const later = !lite;
-      let score = later ? null : await timed('check', () => tools.score(file, segment.line, at(name)));
+      const later = !lite && !old;
+      let score = old ? kept.get(old)?.score ?? null : later ? null : await timed('check', () => tools.score(file, segment.line, at(name)));
       // Without a conversation each clip stands alone and can be redone at once.
-      if (score !== null && score < GOOD_ENOUGH) {
+      if (!old && score !== null && score < GOOD_ENOUGH) {
         const first = { file, score, shot };
         await rename(at(name, 'clip.json'), at(name, 'clip-first.json'));
         try {
@@ -507,7 +547,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       }
       const note = (value) => { if (value !== null && value < GOOD_ENOUGH) manifest.qaNote = `${manifest.qaNote ?? ''}第 ${index + 1} 句口播有个别字可能不够清楚，画面上的字幕是准确的。`; };
       note(score);
-      chat = lite ? null : { chatUrl: shot.chatUrl, owner: shot.owner };
+      if (!old || !chat) chat = lite || !shot.chatUrl ? null : { chatUrl: shot.chatUrl, owner: shot.owner };
       const speech = await heard(file, name);
       if (!speech.length) throw new Error(`flow_no_speech:${name}`);
       const take = { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) };
@@ -553,6 +593,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!job?.brief || !process.argv[3] || !runner) { console.error('用法：FLOW_RUNNER_DIR=<flow-runner 文件夹> node studio5.mjs <job.json> <输出文件夹>'); process.exit(2); }
   // Other languages keep using studio4 until this engine has been checked in them.
   if ((job.market ?? 'MY') !== 'MY') { console.error('studio5 只支持普通话（MY）'); process.exit(2); }
+  // Internal tests name an earlier test run instead of a folder.
+  if (/^[a-z0-9-]{1,40}$/.test(job.previousRun ?? '')) job.previous = path.join(path.resolve(process.argv[3]), '..', job.previousRun);
   const customer = String(job.customer ?? 'default').replace(/[^\w-]/g, '_');
   const manifest = await flowVideo(job, path.resolve(process.argv[3]), localTools(runner, { customer, market: 'MY' }));
   console.log('v5 工单结束：', manifest.status, manifest.deliverable ?? manifest.error, '总点数', manifest.totalPoints);

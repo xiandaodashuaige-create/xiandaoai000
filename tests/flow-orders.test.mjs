@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import ffmpegPath from 'ffmpeg-static';
+import { spawnSync } from 'node:child_process';
+import { makePlan, mergeRevision, revisePlan } from '../api/_viral-plan.mjs';
+import { extendText, flowVideo, presenterText } from '../worker/flow/studio5.mjs';
+import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
+import { marketOf, orderToJob, serve, stageOf, system } from '../worker/flow/flow-worker.mjs';
+import { startFile } from '../worker/flow/install.mjs';
+
+const { plan: approved, brief } = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
+const temp = () => mkdtemp(path.join(os.tmpdir(), 'orders-'));
+const newLine = '睫毛膏总是晕开，想做嫁接，又怕看起来太浓，眼睛会不舒服。';
+const answer = (request) => {
+  const plan = structuredClone(approved);
+  if (request === 'cover') { plan.cover.line1 = '上班也美'; plan.segments[2].line = '模型顺手改坏的一句，不应该被采用，因为没有点名。'; return { understood: '封面大字改成「上班也美」', parts: ['cover'], plan, lasting: [] }; }
+  plan.segments[1] = { ...plan.segments[1], line: newLine, beats: newLine.split(/[，。]/).filter(Boolean).map((text) => ({ text, big: null, visual: { kind: 'presenter' } })) };
+  return { understood: '第二句换个说法', parts: ['segments[1]'], plan, lasting: ['不要太浓的妆'] };
+};
+const ask = (request) => async ({ prompt }) => (prompt.includes('INVENTED FACTS') ? { unsupported: [] } : answer(request));
+
+test('a change touches only the parts it names', async () => {
+  const cover = await revisePlan({ plan: approved, request: '封面字改一下', brief }, { ask: ask('cover'), maxLineChars: 28 });
+  assert.equal(cover.plan.cover.line1, '上班也美');
+  assert.deepEqual(cover.plan.segments.map((one) => one.line), approved.segments.map((one) => one.line));
+  const merged = mergeRevision(approved, { ...approved, presenter: 'someone else' }, ['cta']);
+  assert.equal(merged.presenter, approved.presenter);
+  await assert.rejects(revisePlan({ plan: approved, request: 'x', brief }, { ask: async () => ({ parts: ['everything'], plan: approved }) }), /viral_revision_invalid/);
+});
+test('style, preferences and shop photos reach the writer, and the presenter speaks in that style', async () => {
+  const prompts = [];
+  await makePlan({ brief, style: 'calm', preferences: ['不要太浓的妆'], photos: { device: 'white round lamp' } }, { maxLineChars: 28, ask: async ({ prompt }) => { prompts.push(prompt); return prompt.includes('INVENTED FACTS') ? { unsupported: [] } : structuredClone(approved); } });
+  assert.match(prompts[0], /chose style: calm/);
+  assert.match(prompts[0], /不要太浓的妆/);
+  assert.match(prompts[0], /white round lamp/);
+  assert.match(presenterText({ ...approved, style: 'calm' }, approved.segments[0]), /像跟朋友聊天/);
+  assert.match(presenterText(approved, approved.segments[0]), /像带货主播/);
+});
+
+const make = (args) => { const done = spawnSync(ffmpegPath, ['-y', '-v', 'error', ...args]); assert.equal(done.status, 0, String(done.stderr)); };
+test('changing the cover films nothing, changing one line films that line with the same person', { timeout: 400_000 }, async () => {
+  const root = await temp();
+  const talk = path.join(root, 'talk.mp4');
+  make(['-f', 'lavfi', '-i', 'color=c=0x808080:s=180x320:r=30:d=4', '-f', 'lavfi', '-i', "sine=f=440:d=4,volume='if(between(t,1.2,1.6)+between(t,2.3,2.7)+gt(t,3.6),0,1)':eval=frame", '-shortest', talk]);
+  make(['-f', 'lavfi', '-i', 'sine=f=440:d=1', path.join(root, 'voice.wav')]);
+  const shots = [];
+  let ready = 0;
+  const tools = (request) => ({
+    ask: ask(request), lanes: 3, score: async () => 0.95, music: async () => path.join(root, 'voice.wav'),
+    voice: async (_text, output) => writeFile(output, await readFile(path.join(root, 'voice.wav'))),
+    ready: async () => { ready += 1; return []; },
+    shoot: async (prompt, _folder, options) => {
+      const id = shots.push({ prompt, ...options });
+      const file = path.join(root, `shot-${id}.mp4`);
+      await writeFile(file, Buffer.concat([await readFile(talk), Buffer.from(`\0\0\0\x0cfree${String(id).padStart(4, '0')}`, 'latin1')]));
+      return { status: 'DONE', file, chatUrl: 'chat-of-host', owner: 'me', approvals: [{ points: 5 }] };
+    },
+  });
+  const quiet = { log: () => {} };
+  const base = { brief, customer: 'one' };
+  const first = path.join(root, 'v1');
+  const v1 = await flowVideo({ ...base, plan: approved }, first, tools(), quiet);
+  assert.equal(v1.status, 'DONE', v1.error);
+  const filmed = shots.length;
+  assert.equal(filmed, 4 + Object.keys(approved.broll).length + 1);
+
+  const v2 = await flowVideo({ ...base, previous: first, revision: '封面字改一下' }, path.join(root, 'v2'), tools('cover'), quiet);
+  assert.equal(v2.status, 'DONE', v2.error);
+  assert.equal(shots.length, filmed, 'no camera for a cover change');
+  assert.equal(v2.totalPoints, 0);
+  assert.equal(ready, 1, 'Flow is not even opened');
+  assert.match(v2.understood, /上班也美/);
+
+  const v3 = await flowVideo({ ...base, previous: path.join(root, 'v2'), revision: '第二句太硬' }, path.join(root, 'v3'), tools('line'), quiet);
+  assert.equal(v3.status, 'DONE', v3.error);
+  assert.equal(shots.length, filmed + 1, 'only the changed line');
+  assert.equal(shots.at(-1).prompt, extendText({ ...approved.segments[1], line: newLine }, approved));
+  assert.equal(shots.at(-1).chatUrl, 'chat-of-host');
+  assert.equal(v3.totalPoints, 5);
+  assert.deepEqual(v3.lasting, ['不要太浓的妆']);
+
+  const theirs = await flowVideo({ ...base, customer: 'two', previous: first, revision: '封面字改一下' }, path.join(root, 'v4'), tools('cover'), quiet);
+  assert.equal(theirs.error, 'previous_film_of_another_customer');
+  assert.equal(shots.length, filmed + 1);
+});
+
+test('customers are told apart, and one memory is never read for another', async () => {
+  assert.notEqual(customerKey('a-b', 'c'), customerKey('a', 'b-c'));
+  for (const [tenant, project] of [['', 'p'], ['t', null], ['../x', 'p'], ['a/b', 'p'], ['a b', 'p']]) assert.throws(() => customerKey(tenant, project), /customer_not_identified/);
+  const root = await temp();
+  const one = memoryOf(root, customerKey('t1', 'p1'));
+  const two = memoryOf(root, customerKey('t1', 'p2'));
+  await one.remember({ job: 'j1', folder: '/f1', plan: approved, points: 116, lasting: ['不要太浓的妆'], request: '太浓了' });
+  assert.ok((await one.preferences()).includes('不要太浓的妆'));
+  assert.ok((await one.preferences()).some((line) => line.includes(approved.segments[0].line)));
+  assert.deepEqual(await two.preferences(), []);
+  assert.equal(await two.film('j1'), null, "another project's film can not be the base of a change");
+  await writeFile(path.join(root, `${customerKey('t1', 'p2')}.json`), await readFile(path.join(root, `${customerKey('t1', 'p1')}.json`)));
+  await assert.rejects(two.read(), /memory_of_another_customer/);
+});
+
+const order = (id, more = {}) => ({ id: `${id}0000000-0000-4000-8000-000000000000`, brief, external_tenant_id: 'tenant-1', external_project_id: 'project-1', version_number: 1, ...more });
+test('an order is filmed, delivered with its real cost, remembered, and a change starts from it', async () => {
+  const root = await temp();
+  const calls = [];
+  const api = { beat: async (...a) => { calls.push(['beat', ...a]); }, update: async (id, value) => { calls.push(['update', id, value]); }, upload: async (id, file) => { calls.push(['upload', id, file]); return `jobs/${id}/film.mp4`; } };
+  const jobs = [];
+  const film = (outcome) => async (jobFile, folder) => {
+    jobs.push(JSON.parse(await readFile(jobFile, 'utf8')));
+    await writeFile(path.join(folder, 'plan.json'), JSON.stringify(approved));
+    await writeFile(path.join(folder, 'manifest.json'), JSON.stringify({ status: 'DONE', deliverable: path.join(folder, 'final.mp4'), totalPoints: 116, usage: { flowPoints: 116, aliyunSeconds: 0 }, lasting: ['不要太浓的妆'], ...outcome }));
+  };
+  const settings = { api, results: path.join(root, 'results'), memories: path.join(root, 'memories') };
+  assert.equal(await serve(order(1), { ...settings, film: film() }), false);
+  const done = calls.findLast(([name]) => name === 'update')[2];
+  assert.equal(done.status, 'completed');
+  assert.deepEqual(done.files[0].usage, { flowPoints: 116, aliyunSeconds: 0 });
+  assert.ok(existsSync(path.join(root, 'results', order(1).id, 'DELIVERED')));
+
+  await serve(order(2, { parent_job_id: order(1).id, revision_prompt: '第二句太硬', version_number: 2 }), { ...settings, film: film() });
+  assert.equal(jobs[1].revision, '第二句太硬');
+  assert.equal(jobs[1].previous, path.join(root, 'results', order(1).id));
+  assert.ok(jobs[1].preferences.includes('不要太浓的妆'));
+  // The same parent named by another shop gives a new film from its own brief, nothing of the first.
+  await serve(order(3, { external_project_id: 'project-2', parent_job_id: order(1).id, revision_prompt: '改一下' }), { ...settings, film: film() });
+  assert.equal(jobs[2].previous, undefined);
+  assert.deepEqual(jobs[2].preferences, []);
+  assert.match(jobs[2].brief, /改一下/);
+
+  assert.equal(await serve(order(4), { ...settings, film: film({ status: 'FAILED', error: 'flow_account_not_logged_in' }) }), true, 'asks for a sign-in');
+  await assert.rejects(serve(order(5), { ...settings, film: film({ status: 'FAILED', error: 'x' }) }), /出片失败/);
+  await assert.rejects(serve(order(6, { external_tenant_id: null }), { ...settings, film: film() }), /customer_not_identified/);
+  await assert.rejects(serve({ ...order(7), id: '../../x' }, { ...settings, film: film() }), /order_id_invalid/);
+});
+test('language, progress words, the calls and the start-up file are right', async () => {
+  assert.equal(marketOf('语言：粤语'), 'HK');
+  assert.equal(marketOf('目标市场：香港'), 'HK');
+  assert.equal(marketOf('语言：English'), 'SG');
+  assert.equal(marketOf(brief), 'MY');
+  assert.deepEqual(stageOf({ now: 'A2', steps: [{ name: 'A1', status: 'DONE' }, { name: 'B1', status: 'TIMEOUT' }] }), ['正在拍摄，已拍好 1 个镜头', 28]);
+  assert.match(stageOf({ now: 'edit', steps: [] })[0], /剪辑/);
+  const sent = [];
+  const api = system({ url: 'https://x', key: 'k', access: 'a', fetcher: async (url, options) => { sent.push([url, JSON.parse(options.body)]); return new Response(JSON.stringify([{ id: 1 }])); } });
+  assert.deepEqual(await api.claim(), { id: 1 });
+  assert.deepEqual(sent[0], ['https://x/rest/v1/rpc/video_agent_claim_flow_job', { p_access: 'a', p_worker_id: 'CREAT16-FLOW-V5' }]);
+  assert.match(startFile('C:\\Program Files\\nodejs\\node.exe', 'D:\\a b\\keep.mjs', 'D:\\r'), /-WindowStyle Hidden -FilePath 'C:\\Program Files\\nodejs\\node\.exe' -ArgumentList '\\"D:\\a b\\keep\.mjs\\" \\"D:\\r\\"'/);
+  assert.equal((await orderToJob(order(8, { brief: '语言：粤语' }), { film: async () => null, preferences: async () => [] }, 't')).market, 'HK');
+  await mkdir(await temp(), { recursive: true });
+});

@@ -41,6 +41,8 @@ export function statusLine(state, { run, spent, manifest, note, now = new Date()
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const root = path.resolve(process.argv[2] ?? 'studio5-output');
+  // The order worker runs one test at a time and handles sign-in and updates itself.
+  const once = process.argv.includes('--once');
   const repo = path.join(HERE, '..', '..');
   // A newer copy of this file takes over from the running one, limits included.
   const self = fileURLToPath(import.meta.url);
@@ -112,12 +114,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // The last run ended at the sign-in page: ask first, do not film into it again.
   const latest = (existsSync(root) ? readdirSync(root) : []).map((name) => path.join(root, name, 'manifest.json')).filter((file) => existsSync(file))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
-  if (latest && !carried.started && read(latest)?.error?.includes('flow_account_not_logged_in')) await signIn();
+  if (!once && latest && !carried.started && read(latest)?.error?.includes('flow_account_not_logged_in')) await signIn();
   let lastReport = Date.now();
   for (;;) {
     if (replaced()) { say('你打开了新的窗口，这个旧窗口到此结束，可以关掉'); break; }
     spawnSync('git', ['pull', '--ff-only', '--quiet'], { cwd: repo, windowsHide: true, timeout: 120_000 });
-    if (readFileSync(self, 'utf8') !== source) {
+    if (!once && readFileSync(self, 'utf8') !== source) {
       say('程序有更新，自动换成新版');
       const state = JSON.stringify({ started, me, tried: [...tried] });
       process.exitCode = spawnSync(process.execPath, [self, ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, STUDIO5_LOOP_STATE: state } }).status ?? 1;
@@ -127,6 +129,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       finished: (name) => tried.has(name) || read(path.join(root, name, 'manifest.json'))?.status === 'DONE',
       spent: spentIn(root), runs: tried.size, hours: (Date.now() - started) / 3_600_000,
     });
+    if (once && (next.wait || tried.size)) { report('waiting'); break; }
     if (next.stop) { say(`结束：${next.stop}`); report('stopped'); break; }
     const reason = next.wait ? '等 Claude 看片和修改，不用操作' : otherRun() ? '另一个窗口正在拍，等它结束' : '';
     if (reason) { if (reason !== waiting) say(reason); if (reason !== waiting || Date.now() - lastReport > 10 * 60_000) { report(next.wait ? 'waiting' : 'other-window-shooting'); lastReport = Date.now(); } waiting = reason; await sleep(60); continue; }
@@ -158,7 +161,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run, deliver(next.run, files));
     say(code === 0 ? `${next.run} 拍完，已传给 Claude` : `${next.run} 没拍完，已把原因传给 Claude`);
     // Signing in needs the owner; the window that started this loop handles it.
-    if (code === 3) {
+    if (code === 3 && !once) {
       if (replaced()) continue;
       if (!await signIn()) { process.exitCode = 3; break; }
       tried.delete(next.run);

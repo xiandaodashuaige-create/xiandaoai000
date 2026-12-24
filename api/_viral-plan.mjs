@@ -114,8 +114,17 @@ export function planProblems(plan, brief = '', maxLine = MAX_LINE_CHARS) {
   return problems;
 }
 
+/** How the same story can be told. `say` directs the presenter, `plan` the writer. */
+export const STYLES = {
+  lively: { say: '语速快、有激情，像带货主播', plan: 'fast, bold and funny, like a top sales host' },
+  calm: { say: '语气温柔、自然放松，像跟朋友聊天', plan: 'gentle and reassuring, like a friend talking; softer words, soft daylight, no shouting' },
+  premium: { say: '沉稳自信、有质感，吐字清楚', plan: 'composed and refined; few words, elegant places, close details, no slang' },
+  process: { say: '语气亲切、讲解清楚，像在旁边示范', plan: 'shows the work: 5 broll clips of hands, tools and steps; the presenter is on screen only for the first beat and the last beat, every other beat is broll, card or chat' },
+};
+export const styleOf = (plan) => STYLES[plan?.style] ?? STYLES.lively;
+
 const promptFor = (maxLine) => `You are the creative director of short-video ads that stop the scroll. Turn the brief into one shooting plan. JSON only:
-{"offerType":"software|service|product","brand":{"name":string,"say":"pinyin without tones"},"people":"English: ethnicity and look of ordinary people in the target market, e.g. Malaysian Chinese and Malay women","presenter":"English: age, look, hair, exact clothes; never green","topLine":["<=6 chars","<=8 chars"],
+{"offerType":"software|service|product","style":"lively|calm|premium|process","brand":{"name":string,"say":"pinyin without tones"},"people":"English: ethnicity and look of ordinary people in the target market, e.g. Malaysian Chinese and Malay women","presenter":"English: age, look, hair, exact clothes; never green","topLine":["<=6 chars","<=8 chars"],
 "cover":{"line1":"<=6 chars","line2":"<=6 chars","sub":"<=9 chars","badge":"<=6 chars"},
 "segments":[{"setting":"English: place and light","mood":"English: emotion and gestures","line":"spoken Mandarin","beats":[{"text":"part of line, <=10 chars","big":["first part of text","KEY WORDS that end the text"] or null,"visual":{"kind":"presenter"} or {"kind":"broll","id":"b1"} or {"kind":"card","title":string,"lines":[string]} or {"kind":"chat","messages":[{"me":boolean,"text":string}]}}]}],
 "broll":{"b1":"English: one silent 3-second real-life scene"},
@@ -128,6 +137,9 @@ Rules:
 - The presenter is one host for the shop from start to end and talks TO the audience ("you"). She never pretends to be a past customer or to have had the treatment herself, and her clothes fit a host. One place can change per segment, not who she is.
 - Never ask the viewer to message, click, add or contact inside segments. That belongs only in cta.spoken (at most 24 characters).
 - Use only facts, prices and numbers in the brief: never invent a technique, material, benefit, time saving, service style or offer. Feelings and everyday situations are fine; a visible result (glowing skin, separated lashes) is a claim, so leave it out unless the brief says it. No guarantees. No question marks in on-screen words. No platform logos.
+- style: ${Object.entries(STYLES).map(([name, style]) => `${name} = ${style.plan}`).join('; ')}. Take the one the brief or the customer's preferences ask for, in whatever words; otherwise lively.
+- SHOP PHOTOS, if present, describe the customer's real place, devices and way of working: broll and settings must look like them (same kind of room, device shape and colour, hand movement). Never name a device brand the brief does not name.
+- CUSTOMER PREFERENCES, if present, are how this customer likes videos made. They are never a source of facts about the shop.
 - Respect every "must not appear" item in the brief. People, shops and clothing must fit the target market.
 - A reference breakdown, if present, gives METHOD only (hook type, order, pace). Never copy its words, numbers or people.`;
 
@@ -170,18 +182,21 @@ export function tidyPlan(plan) {
   return plan;
 }
 
-export async function makePlan({ brief, reference = null }, options = {}) {
+/** Rules first, then a second reader for invented facts. */
+async function checkPlan(plan, { brief, text, maxLine, ask, options }) {
+  const problems = planProblems(plan, brief, maxLine);
+  if (problems.length) return problems;
+  const shown = { topLine: plan.topLine, cover: plan.cover, lines: plan.segments.map((segment) => segment.line), cards: plan.segments.flatMap((segment) => segment.beats.map((beat) => beat.visual).filter((visual) => visual.lines || visual.messages)), cta: plan.cta };
+    const { unsupported } = await ask({ prompt: `${REVIEW}\n\nBRIEF:\n${text}\n\nAD:\n${JSON.stringify(shown)}` }, options);
+    return (Array.isArray(unsupported) ? unsupported : []).map((item) => `not supported by the brief, remove or rephrase: "${item.text}"`);
+}
+
+export async function makePlan({ brief, reference = null, style = null, preferences = [], photos = null }, options = {}) {
   const ask = options.ask ?? askJson;
   const text = String(brief).slice(0, 6000);
   const maxLine = options.maxLineChars ?? MAX_LINE_CHARS;
-  const base = `${promptFor(maxLine)}\n\nBRIEF:\n${text}${reference ? `\n\nREFERENCE BREAKDOWN:\n${JSON.stringify(reference).slice(0, 6000)}` : ''}`;
-  const check = async (plan) => {
-    const problems = planProblems(plan, brief, maxLine);
-    if (problems.length) return problems;
-    const shown = { topLine: plan.topLine, cover: plan.cover, lines: plan.segments.map((segment) => segment.line), cards: plan.segments.flatMap((segment) => segment.beats.map((beat) => beat.visual).filter((visual) => visual.lines || visual.messages)), cta: plan.cta };
-    const { unsupported } = await ask({ prompt: `${REVIEW}\n\nBRIEF:\n${text}\n\nAD:\n${JSON.stringify(shown)}` }, options);
-    return (Array.isArray(unsupported) ? unsupported : []).map((item) => `not supported by the brief, remove or rephrase: "${item.text}"`);
-  };
+  const base = `${promptFor(maxLine)}\n\nBRIEF:\n${text}${reference ? `\n\nREFERENCE BREAKDOWN:\n${JSON.stringify(reference).slice(0, 6000)}` : ''}${photos ? `\n\nSHOP PHOTOS:\n${JSON.stringify(photos).slice(0, 3000)}` : ''}${preferences.length ? `\n\nCUSTOMER PREFERENCES:\n- ${preferences.join('\n- ').slice(0, 2000)}` : ''}${STYLES[style] ? `\n\nThe customer chose style: ${style}` : ''}`;
+  const check = (plan) => checkPlan(plan, { brief, text, maxLine, ask, options });
   const read = async (prompt) => { const plan = tidyPlan(alignBeats(await ask({ prompt }, options))); return { plan, problems: await check(plan) }; };
   // Writing drafts side by side takes as long as one, and one of them usually passes.
   const drafts = await Promise.allSettled(Array.from({ length: options.drafts ?? 1 }, () => read(base)));
@@ -195,6 +210,49 @@ export async function makePlan({ brief, reference = null }, options = {}) {
   }
   if (problems.length) throw new Error(`viral_plan_invalid:${problems.slice(0, 4).join('|')}`);
   return plan;
+}
+
+const PARTS = /^(presenter|people|style|topLine|cover|cta|segments\[[0-3]\]|broll\.\w+)$/;
+/** Takes only the named parts from the rewrite; everything else stays as the customer saw it. */
+export function mergeRevision(before, after, parts) {
+  const plan = structuredClone(before);
+  for (const part of parts) {
+    const segment = part.match(/^segments\[(\d)\]$/);
+    if (segment) { if (after.segments?.[segment[1]]) plan.segments[segment[1]] = after.segments[segment[1]]; }
+    else if (part.startsWith('broll.')) { const id = part.slice(6); if (after.broll?.[id]) plan.broll[id] = after.broll[id]; }
+    else if (after[part] !== undefined) plan[part] = after[part];
+  }
+  // A changed line may use a new scene.
+  for (const segment of plan.segments) for (const beat of segment.beats) {
+    const id = beat.visual?.id;
+    if (id && !plan.broll[id] && after.broll?.[id]) plan.broll[id] = after.broll[id];
+  }
+  return plan;
+}
+
+const REVISE = `The customer has seen the finished ad below and asks for a change. Work out what they really mean, change as few parts as possible, and keep every other part word for word: each changed line or scene has to be filmed again and costs time and money. Wording on screen, cover, top line and closing card cost nothing. JSON only:
+{"understood":"one plain sentence in the customer's language: what will change","parts":["only from: presenter, people, style, topLine, cover, cta, segments[0], segments[1], segments[2], segments[3], broll.<id>"],"plan":{the whole plan in the same format, with the change made},"lasting":["a preference the customer states as lasting or as a dislike that would apply to their next video too, in their language; usually empty"]}
+- presenter, people and style refilm the whole ad: name them only when the customer asks for another person, look or overall style.
+- "beats" of a changed line must again join to the line exactly.`;
+
+/** Changes an approved plan the way the customer asks, touching nothing else. */
+export async function revisePlan({ plan: before, request, brief, preferences = [] }, options = {}) {
+  const ask = options.ask ?? askJson;
+  const text = String(brief).slice(0, 6000);
+  // What the customer asks for in the change may state new facts, such as a price.
+  const facts = `${text}\n${request}`;
+  const maxLine = options.maxLineChars ?? MAX_LINE_CHARS;
+  const base = `${promptFor(maxLine)}\n\n${REVISE}\n\nBRIEF:\n${text}${preferences.length ? `\n\nCUSTOMER PREFERENCES:\n- ${preferences.join('\n- ').slice(0, 2000)}` : ''}\n\nFINISHED AD:\n${JSON.stringify(before)}\n\nCUSTOMER ASKS:\n${String(request).slice(0, 2000)}`;
+  let problems = [];
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const answer = await ask({ prompt: `${base}${problems.length ? `\n\nYour last answer had these problems, fix them:\n- ${problems.join('\n- ')}` : ''}` }, options);
+    const parts = [...new Set(Array.isArray(answer?.parts) ? answer.parts : [])].filter((part) => PARTS.test(part));
+    if (!parts.length || !answer.plan) { problems = ['parts: name at least one part, and return the whole plan']; continue; }
+    const plan = tidyPlan(alignBeats(mergeRevision(before, answer.plan, parts)));
+    problems = await checkPlan(plan, { brief: facts, text: facts, maxLine, ask, options });
+    if (!problems.length) return { plan, parts, understood: String(answer.understood ?? '').slice(0, 200), lasting: (Array.isArray(answer.lasting) ? answer.lasting : []).map((item) => String(item).slice(0, 120)).slice(0, 3) };
+  }
+  throw new Error(`viral_revision_invalid:${problems.slice(0, 4).join('|')}`);
 }
 
 export const presenterPrompt = (plan, segment, first) => [

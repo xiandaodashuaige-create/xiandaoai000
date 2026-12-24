@@ -1,0 +1,167 @@
+// Takes flow_video orders from the system, films them with studio5 and hands
+// the film back. Started hidden at sign-in by keep.mjs; needs no window.
+//   node worker/flow/flow-worker.mjs
+// FLOW_RUNNER_DIR points at the local flow-runner folder, VIDEO_AGENT_ACCESS is
+// the worker's own key in this computer's environment.
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { customerKey, memoryOf } from './customer.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const read = (file, fallback = null) => { try { return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return fallback; } };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Language of the film, from the order's own words. */
+export function marketOf(brief) {
+  const text = String(brief ?? '');
+  const named = text.match(/(?:语言|語言)\s*[：:]\s*([^\n]+)/)?.[1] ?? '';
+  if (/粤语|粵語|广东话|廣東話|Cantonese/i.test(named)) return 'HK';
+  if (/英文|英语|英語|English/i.test(named) && !/普通话|中文|华语|國語|国语/.test(named)) return 'SG';
+  if (/普通话|中文|华语|國語|国语|Mandarin/i.test(named)) return 'MY';
+  return /粤语|粵語|目标市场\s*[：:]\s*香港|目標市場\s*[：:]\s*香港/.test(text) ? 'HK' : 'MY';
+}
+
+/** What the customer sees while the film is made. */
+export function stageOf(progress) {
+  const done = new Set((progress?.steps ?? []).filter((step) => step.reused || step.status === 'DONE').map((step) => step.name));
+  const made = [...done].filter((name) => /^[ABC]\d$/.test(name)).length;
+  const now = String(progress?.now ?? '');
+  if (now === 'edit') return ['正在剪辑和配字幕', 92];
+  if (!progress || now === 'plan') return ['正在写脚本和分镜', 12];
+  if (now === 'ready' && !made) return ['准备好了，开始拍摄', 18];
+  return [`正在拍摄，已拍好 ${made} 个镜头`, Math.min(88, 20 + made * 8)];
+}
+
+/** An order as the filming engine wants it. A change reuses the customer's own earlier film. */
+export async function orderToJob(order, memory, customer) {
+  const parent = order.revision_prompt ? await memory.film(order.parent_job_id) : null;
+  return {
+    market: marketOf(order.brief), customer, maxPoints: 200,
+    brief: parent || !order.revision_prompt ? order.brief : `${order.brief}\n\n客户对上一版的修改要求，必须做到：${order.revision_prompt}`,
+    preferences: await memory.preferences(),
+    ...(parent ? { previous: parent.folder, revision: order.revision_prompt } : {}),
+  };
+}
+
+export function system({ url, key, access, worker = 'CREAT16-FLOW-V5', fetcher = fetch }) {
+  const headers = { apikey: key, Authorization: `Bearer ${key}` };
+  const call = async (name, body) => {
+    const answer = await fetcher(`${url}/rest/v1/rpc/${name}`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_access: access, ...body }), signal: AbortSignal.timeout(60_000) });
+    const text = await answer.text();
+    if (!answer.ok) throw new Error(`${name} ${answer.status} ${text.slice(0, 200)}`);
+    const value = text ? JSON.parse(text) : null;
+    return Array.isArray(value) ? value[0] ?? null : value;
+  };
+  const place = (file) => file.split('/').map(encodeURIComponent).join('/');
+  return {
+    claim: () => call('video_agent_claim_flow_job', { p_worker_id: worker }),
+    beat: (id, stage, progress) => call('video_agent_worker_heartbeat', { p_job_id: id, p_worker_id: worker, p_stage: stage, p_progress: progress }).catch(() => {}),
+    update: (id, { status = null, progress = null, stage = null, files = null, error = null }) => call('video_agent_worker_update', { p_job_id: id, p_status: status, p_progress: progress, p_stage: stage, p_output_files: files, p_error_message: error }),
+    async upload(id, file) {
+      const given = await call('video_agent_issue_path', { p_job_id: id, p_bucket: 'video-agent-results', p_file_name: 'flow-video.mp4' });
+      const to = typeof given === 'string' ? given : Object.values(given ?? {})[0];
+      const answer = await fetcher(`${url}/storage/v1/object/video-agent-results/${place(to)}`, { method: 'POST', headers: { ...headers, 'Content-Type': 'video/mp4' }, body: readFileSync(file), signal: AbortSignal.timeout(300_000) });
+      if (!answer.ok) throw new Error(`upload ${answer.status}`);
+      return to;
+    },
+  };
+}
+
+/** Films one order and delivers it. Returns true when Flow needs a sign-in first. */
+export async function serve(order, { api, results, memories, film, log = () => {} }) {
+  const folder = path.join(results, String(order.id));
+  if (!/^[0-9a-f-]{36}$/i.test(String(order.id))) throw new Error('order_id_invalid');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(path.join(folder, 'order.json'), JSON.stringify(order));
+  const customer = customerKey(order.external_tenant_id, order.external_project_id);
+  const memory = memoryOf(memories, customer);
+  const manifestFile = path.join(folder, 'manifest.json');
+  let manifest = read(manifestFile);
+  if (manifest?.status !== 'DONE') {
+    const job = await orderToJob(order, memory, customer);
+    if (job.market !== 'MY') throw new Error('这个市场的语言（粤语或英语）新程序还没开放');
+    const jobFile = path.join(folder, 'job.json');
+    writeFileSync(jobFile, JSON.stringify(job));
+    await api.beat(order.id, '正在写脚本和分镜', 10);
+    let last = '';
+    const timer = setInterval(() => {
+      const [stage, progress] = stageOf(read(path.join(folder, 'progress.json')));
+      if (stage !== last || Date.now() % 120_000 < 10_000) { last = stage; void api.beat(order.id, stage, progress); }
+    }, 10_000);
+    try { await film(jobFile, folder); } finally { clearInterval(timer); }
+    manifest = read(manifestFile);
+    if (manifest?.error?.includes('flow_account_not_logged_in')) return true;
+    if (manifest?.status !== 'DONE') throw new Error(`出片失败：${manifest?.error ?? '程序中途停了'}`);
+  }
+  await api.beat(order.id, '拍好了，正在回传', 95);
+  const to = await api.upload(order.id, manifest.deliverable);
+  await api.update(order.id, { status: 'completed', progress: 100, stage: ['已完成，可查看成片', manifest.understood, manifest.qaNote].filter(Boolean).join('。'),
+    files: [{ name: 'flow-video.mp4', path: to, type: 'video/mp4', usage: manifest.usage, tier: null }] });
+  writeFileSync(path.join(folder, 'DELIVERED'), new Date().toISOString());
+  await memory.remember({ job: order.id, folder, plan: read(path.join(folder, 'plan.json')), points: manifest.totalPoints, lasting: manifest.lasting, request: order.revision_prompt });
+  log(`delivered ${order.id} points=${manifest.totalPoints}`);
+  return false;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const repo = path.join(HERE, '..', '..');
+  const runner = process.env.FLOW_RUNNER_DIR;
+  const results = path.join(repo, '..', 'studio5-orders');
+  const tests = path.join(repo, '..', 'studio5-output');
+  mkdirSync(results, { recursive: true });
+  const log = (text) => { const line = `${new Date().toISOString()} ${String(text).replace(/\S+@\S+/g, '<mail>')}`; console.log(line); };
+  const config = read(path.join(runner, 'config.json'), {});
+  // The public key of the video system is in the earlier worker on this computer.
+  const key = process.env.VIDEO_AGENT_KEY || config.supabaseKey || readFileSync(path.join(runner, 'flow-worker.mjs'), 'utf8').match(/const KEY = '([^']+)'/)?.[1];
+  if (!key || !(process.env.VIDEO_AGENT_ACCESS?.length >= 32)) { log('没有找到领单用的钥匙，停下'); process.exit(4); }
+  const api = system({ url: process.env.VIDEO_AGENT_URL || 'https://ejspsxjeelhsevldmnhl.supabase.co', key, access: process.env.VIDEO_AGENT_ACCESS });
+  const node = (args) => new Promise((resolve) => { const child = spawn(process.execPath, args, { cwd: repo, stdio: 'inherit', windowsHide: true }); child.on('error', () => resolve(1)); child.on('close', (code) => resolve(code ?? 1)); });
+  const film = (job, folder) => node([path.join(HERE, 'studio5.mjs'), job, folder]);
+  const tell = (kind, detail) => { log(`${kind} ${detail}`); if (config.alertIssue) spawnSync('gh', ['issue', 'comment', String(config.alertIssue), '-R', 'xiandaodashuaige-create/lulian-ai-beauty-ads', '-b', `Flow 出片员工告警｜${kind}｜${String(detail).replace(/\S+@\S+/g, '<mail>').slice(0, 600)}`], { windowsHide: true, timeout: 60_000 }); };
+  const signIn = async (id) => {
+    tell('FLOW_SIGN_IN_NEEDED', '创16 上已打开 Flow 登录窗口，登录后关掉它，订单会自动继续');
+    const beat = setInterval(() => void api.beat(id, '拍摄账号需要重新登录，已通知处理', 15), 60_000);
+    try { return await node([path.join(HERE, 'sign-in.mjs'), String(process.env.FLOW_PROFILES || '').split(';')[0]]) === 0; } finally { clearInterval(beat); }
+  };
+  const take = async (order) => {
+    log(`order ${order.id} v${order.version_number ?? 1}`);
+    const settings = { api, results, memories: path.join(runner, 'state', 'customers5'), film, log };
+    try {
+      if (await serve(order, settings) && (!await signIn(order.id) || await serve(order, settings))) throw new Error('拍摄账号没有登录成功');
+    } catch (error) {
+      tell('JOB_FAILED', `${order.id} ${error.message}`);
+      await api.update(order.id, { status: 'failed', stage: '出片失败，已通知处理', error: String(error.message).slice(0, 900) }).catch(() => {});
+      writeFileSync(path.join(results, String(order.id), 'FAILED'), String(error.message));
+    }
+  };
+  const version = () => String(spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', windowsHide: true }).stdout).trim();
+  const mine = version();
+  log(`start ${mine.slice(0, 8)}`);
+  // Orders this computer was still working on when it was switched off.
+  for (const name of readdirSync(results)) {
+    const folder = path.join(results, name);
+    const order = read(path.join(folder, 'order.json'));
+    if (order && !['DELIVERED', 'FAILED'].some((mark) => existsSync(path.join(folder, mark)))) await take(order);
+  }
+  for (let round = 0; ; round += 1) {
+    if (round % 6 === 0) {
+      spawnSync('git', ['pull', '--ff-only', '--quiet'], { cwd: repo, windowsHide: true, timeout: 120_000 });
+      if (version() !== mine) { log('new version'); process.exit(0); } // keep.mjs starts it
+    }
+    let order = null;
+    try { order = await api.claim(); } catch (error) { log(`claim ${String(error.message).slice(0, 160)}`); }
+    if (order?.id) { await take(order); continue; }
+    // Nothing ordered: an internal test asked for by Claude, inside its own limits.
+    const wanted = read(path.join(HERE, 'test-request.json'));
+    const tried = path.join(tests, 'tried.json');
+    if (/^[a-z0-9-]{1,40}$/.test(wanted?.run ?? '') && !(read(tried, []).includes(wanted.run))) {
+      mkdirSync(tests, { recursive: true });
+      writeFileSync(tried, JSON.stringify([...read(tried, []), wanted.run]));
+      await node([path.join(HERE, 'test-loop.mjs'), tests, '--once']);
+      continue;
+    }
+    await sleep(20_000);
+  }
+}
