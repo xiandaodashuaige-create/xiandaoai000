@@ -408,7 +408,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       let result;
       const since = () => Math.round((Date.now() - Date.parse(manifest.startedAt)) / 1000);
       const from = since();
-      try { result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], timeoutMs: (tier === 'lite' ? 4 : 7) * 60_000, chatUrl, owner, lane, ...(images ? { images } : {}) })); } finally { pending -= POINTS[tier]; }
+      try { result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], timeoutMs: (images ? 3.3 : tier === 'lite' ? 4 : 5) * 60_000, chatUrl, owner, lane, ...(images ? { images } : {}) })); } finally { pending -= POINTS[tier]; }
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
       why = code ? String(result.error?.message ?? '').slice(0, 160) : '';
@@ -428,6 +428,9 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       // Anything else may have been charged already: stop instead of paying twice.
       // A cheap scene that never came is worth one more order, counted as paid.
       if (tier === 'lite' && attempt < (code === 'DELETED' ? 2 : 3) && ['TIMEOUT', 'DELETED'].includes(code)) continue;
+      // From her picture a line can simply be filmed again: one that is late or was
+      // taken away holds the whole film up, and going on from another clip is slower.
+      if (images && attempt < 3 && ['TIMEOUT', 'DELETED', 'OLD_VIDEO', 'ERROR'].includes(code)) continue;
       // Not started costs nothing and a new chat usually works; anything else gets three tries.
       if (code !== 'NOT_STARTED' && !(code === 'GEN_FAILED' && attempt < 3)) break;
     }

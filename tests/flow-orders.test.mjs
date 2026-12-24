@@ -95,6 +95,18 @@ test('changing the cover films nothing, changing one line films that line with t
   assert.equal(shots.slice(known).filter((shot) => shot.images).length, 4);
   assert.equal(shots.length, known + filmed);
   shots.length = known;
+  // A line that Flow takes away is filmed again from her picture, not strung onto another clip.
+  let taken = 0;
+  const flaky = tools();
+  const steady = flaky.shoot;
+  flaky.shoot = async (prompt, folder, options) => {
+    if (options.images && prompt.includes(approved.segments[2].line) && !taken) { taken += 1; shots.push({ prompt, ...options }); return { status: 'ERROR', error: { code: 'DELETED', message: 'Flow took the clip away' }, approvals: [{ points: 24 }] }; }
+    return steady(prompt, folder, options);
+  };
+  const again = await flowVideo({ ...base, plan: approved, host: { picture: path.join(first, 'host.jpg'), presenter: approved.presenter } }, path.join(root, 'v5c'), flaky, quiet);
+  assert.equal(again.status, 'DONE', again.error);
+  assert.deepEqual(shots.slice(known).filter((shot) => shot.prompt.includes(approved.segments[2].line)).map((shot) => [Boolean(shot.images), Boolean(shot.chatUrl)]), [[true, false], [true, false]]);
+  shots.length = known;
   // Another presenter asked for: her own first line comes first, then the rest side by side.
   await flowVideo({ ...base, plan: approved, host: { picture: path.join(first, 'host.jpg'), presenter: 'someone else' } }, path.join(root, 'v6'), tools(), quiet);
   assert.equal(shots.slice(known).filter((shot) => shot.images).length, 3);
