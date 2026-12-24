@@ -188,14 +188,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const order = read(path.join(folder, 'order.json'));
     if (order && !['DELIVERED', 'FAILED'].some((mark) => existsSync(path.join(folder, mark)))) await take(order);
   }
-  for (let round = 0; ; round += 1) {
-    if (round % 6 === 0) {
+  for (let round = 0, fresh = true; ; round += 1) {
+    // After every film too, so the next order never runs on an old version.
+    if (fresh || round % 6 === 0) {
+      fresh = false;
       spawnSync('git', ['pull', '--ff-only', '--quiet'], { cwd: repo, windowsHide: true, timeout: 120_000 });
       if (version() !== mine) { log('new version'); process.exit(0); } // keep.mjs starts it
     }
     let order = null;
     try { order = await api.claim(); } catch (error) { log(`claim ${String(error.message).slice(0, 160)}`); }
-    if (order?.id) { await take(order); try { report(order); } catch (error) { log(`report ${error.message}`); } continue; }
+    if (order?.id) { await take(order); try { report(order); } catch (error) { log(`report ${error.message}`); } fresh = true; continue; }
     // Nothing ordered: an internal test asked for by Claude, inside its own limits.
     const wanted = read(path.join(HERE, 'test-request.json'));
     const tried = path.join(tests, 'tried.json');
@@ -203,6 +205,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       mkdirSync(tests, { recursive: true });
       writeFileSync(tried, JSON.stringify([...read(tried, []), wanted.run]));
       await node([path.join(HERE, 'test-loop.mjs'), tests, '--once']);
+      fresh = true;
       continue;
     }
     await sleep(20_000);

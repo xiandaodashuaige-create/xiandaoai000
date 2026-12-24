@@ -303,22 +303,8 @@ export function localTools(runner, { customer, market }) {
       const script = path.join(folder, 'line.json');
       const report = path.join(folder, 'voice.json');
       await writeFile(script, JSON.stringify([line]));
-      await command(python, [path.join(runner, 'qa_voice.py'), clip, script, report]);
+      await command(python, [path.join(runner, 'qa_voice.py'), clip, script, report], { timeoutMs: 150_000 });
       return (await readJson(report, null))?.perLine?.[0] ?? null;
-    },
-    /** All lines in one go: the checker's model is loaded once, not once per line. */
-    async scoreAll(clips, lines, folder) {
-      if (!(await exists(python))) return null;
-      await mkdir(folder, { recursive: true });
-      const joined = path.join(folder, 'all.wav');
-      const inputs = clips.flatMap((clip) => ['-i', clip]);
-      await ffmpeg([...inputs, '-filter_complex', `${clips.map((_, index) => `[${index}:a]aresample=16000,aformat=channel_layouts=mono,apad=pad_dur=1.2[a${index}]`).join(';')};${clips.map((_, index) => `[a${index}]`).join('')}concat=n=${clips.length}:v=0:a=1[a]`, '-map', '[a]', joined], folder);
-      const script = path.join(folder, 'line.json');
-      const report = path.join(folder, 'voice.json');
-      await writeFile(script, JSON.stringify(lines));
-      await command(python, [path.join(runner, 'qa_voice.py'), joined, script, report]);
-      const scores = (await readJson(report, null))?.perLine;
-      return Array.isArray(scores) && scores.length === lines.length ? scores : null;
     },
     async voice(text, output) {
       const config = await readJson(path.join(runner, 'config.json'), {});
@@ -377,7 +363,10 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     void kept.then(() => working.delete(kept));
     return kept;
   };
-  const scoring = turnstile(); // the speech checker fills the memory of this computer
+  // The speech checker is heavy: two at once where the memory allows, never more.
+  const ears = [turnstile(), turnstile()];
+  let turn = 0;
+  const scoring = (work) => ears[os.freemem() > 10e9 ? (turn += 1) % 2 : 0](work);
 
   // A change to an earlier film keeps every clip that still fits.
   const before = job.previous ? { plan: await readJson(path.join(job.previous, 'plan.json'), null), manifest: await readJson(path.join(job.previous, 'manifest.json'), null) } : null;
@@ -551,7 +540,6 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let restarts = 0;
     const checks = [];
     const redo = [];
-    const together = [];
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
     const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')] });
@@ -586,7 +574,6 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
           if (!chat && !before) { await Promise.all(ahead.values()); ahead.clear(); pictured = false; for (let next = index + 1; next < plan.segments.length; next += 1) await rename(at(`A${next + 1}`, 'clip.json'), at(`A${next + 1}`, 'clip-old.json')).catch(() => {}); }
         }
       }
-      const shotTogether = Boolean(shot);
       const again = shot ? () => fromPicture(segment, index) : fresh;
       if (shot) { /* filmed side by side */ } else if (old) shot = await clip(name, old, { tier });
       else if (extended) {
@@ -649,20 +636,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       };
       take.note = note;
       const alone = () => scoring(async () => { take.score = await timed('check', () => tools.score(file, segment.line, at(name))); });
-      // Lines that arrive together are checked together at the end.
-      if (later && shotTogether && tools.scoreAll) together.push({ take, file, line: segment.line, verdict, alone });
-      else if (later) checks.push(settled(alone().then(verdict)));
+      if (later) checks.push(settled(alone().then(verdict)));
     }
-    if (together.length) checks.push(settled((async () => {
-      let scores = null;
-      await scoring(async () => { scores = await timed('check', () => tools.scoreAll(together.map((one) => one.file), together.map((one) => one.line), at('check'))).catch(() => null); });
-      for (const [index, one] of together.entries()) {
-        if (scores) one.take.score = scores[index];
-        // One low mark in a joined recording may be the joining: hear that line by itself.
-        if (!scores || one.take.score < GOOD_ENOUGH) await one.alone();
-        one.verdict();
-      }
-    })()));
     await Promise.all(checks);
     for (const { take, name, fresh, own, segment } of redo.filter((one) => takes.includes(one.take))) {
       await rename(at(name, 'clip.json'), at(name, 'clip-first.json')).catch(() => {});
