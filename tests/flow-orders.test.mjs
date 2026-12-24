@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { makePlan, mergeRevision, planProblems, revisePlan } from '../api/_viral-plan.mjs';
 import { flowVideo, likeText, presenterText } from '../worker/flow/studio5.mjs';
 import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
-import { itemOf, marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf } from '../worker/flow/flow-worker.mjs';
+import { givenFor, itemOf, marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf, workerName } from '../worker/flow/flow-worker.mjs';
 import { startFile } from '../worker/flow/install.mjs';
 
 const { plan: approved, brief } = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
@@ -215,4 +215,23 @@ test('directions for the film crew are never spoken in the ad', () => {
   const line = '店面照片直接放进片子，做脸手法照着视频拍，你安心做生意。';
   plan.segments[3] = { ...plan.segments[3], line, beats: [{ text: '店面照片直接放进片子', big: null, visual: { kind: 'presenter' } }, { text: '做脸手法照着视频拍', big: null, visual: { kind: 'presenter' } }, { text: '你安心做生意', big: null, visual: { kind: 'presenter' } }] };
   assert.ok(planProblems(plan, brief, 28).some((item) => item.includes('film crew')));
+});
+
+test('each shooting computer signs its orders with its own name', async () => {
+  assert.equal(workerName(undefined), 'CREAT16-FLOW-V5');
+  assert.equal(workerName('HZ-FLOW-1'), 'HZ-FLOW-1');
+  assert.equal(workerName('bad name'), 'CREAT16-FLOW-V5');
+  const sent = [];
+  const api = system({ url: 'https://x', key: 'k', access: 'a', worker: 'HZ-FLOW-1', fetcher: async (_url, { body }) => { sent.push(JSON.parse(body)); return new Response('null'); } });
+  await api.claim();
+  assert.equal(sent[0].p_worker_id, 'HZ-FLOW-1');
+});
+
+test('material of an internal test is fetched before filming; missing material is an error', async () => {
+  const folder = await temp();
+  const list = async () => [{ name: 'peer.mp4', type: 'video/mp4', role: 'reference', path: 'jobs/x/peer.mp4' }];
+  assert.equal(await givenFor({}, { list, folder }), false);
+  assert.equal(await givenFor({ given: 'peer-1' }, { list, download: async () => Buffer.from('v'), folder }), true);
+  assert.equal(JSON.parse(await readFile(path.join(folder, 'files.json'), 'utf8'))[0].declared, 'reference');
+  await assert.rejects(givenFor({ given: 'peer-1' }, { list, download: async () => { throw new Error('gone'); }, folder }), /given_missing/);
 });

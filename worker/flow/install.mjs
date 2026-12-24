@@ -27,7 +27,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     copyFileSync(backup, startup);
   } else {
     if (!process.env.FLOW_ACCOUNTS || !process.env.FLOW_PROFILES) stop('缺少拍摄账号设置');
-    writeFileSync(path.join(runner, 'worker-env.json'), JSON.stringify(Object.fromEntries(['FLOW_ACCOUNTS', 'FLOW_PROFILES', 'FLOW_VOICE_SAMPLE'].filter((name) => process.env[name]).map((name) => [name, process.env[name]])), null, 1));
+    writeFileSync(path.join(runner, 'worker-env.json'), JSON.stringify(Object.fromEntries(['FLOW_WORKER_NAME', 'FLOW_ACCOUNTS', 'FLOW_PROFILES', 'FLOW_VOICE_SAMPLE'].filter((name) => process.env[name]).map((name) => [name, process.env[name]])), null, 1));
     if (existsSync(startup) && !existsSync(backup)) copyFileSync(startup, backup);
     // Only the two earlier programs, recognised by their exact command.
     powershell("Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -match 'node(\\.exe)?\"?\\s+(watcher|flow-worker)\\.mjs\\s*$' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }");

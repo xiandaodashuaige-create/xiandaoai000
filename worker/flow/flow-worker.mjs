@@ -64,6 +64,19 @@ export async function orderToJob(order, memory, customer, { files = [], missed =
   };
 }
 
+/** Every shooting computer has its own name: orders remember who films them. */
+export const workerName = (value) => (/^[A-Z0-9][A-Z0-9-]{2,39}$/.test(value ?? '') ? value : 'CREAT16-FLOW-V5');
+
+/** Material for an internal test: storage paths come from a branch of the
+ * private repository, because this repository is public. */
+export async function givenFor(brief, { list, download, folder }) {
+  if (!/^[a-z0-9-]{1,40}$/.test(brief?.given ?? '')) return false;
+  const { files, missed } = await fetchMaterials({ input_files: await list(brief.given) }, download, folder);
+  writeFileSync(path.join(folder, 'files.json'), JSON.stringify(files));
+  if (!files.length || missed.length) throw new Error(`given_missing ${missed.length}`);
+  return true;
+}
+
 export function system({ url, key, access, worker = 'CREAT16-FLOW-V5', fetcher = fetch }) {
   const headers = { apikey: key, Authorization: `Bearer ${key}` };
   const call = async (name, body) => {
@@ -151,12 +164,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // The public key of the video system is in the earlier worker on this computer.
   const key = process.env.VIDEO_AGENT_KEY || config.supabaseKey || readFileSync(path.join(runner, 'flow-worker.mjs'), 'utf8').match(/const KEY = '([^']+)'/)?.[1];
   if (!key || !(process.env.VIDEO_AGENT_ACCESS?.length >= 32)) { log('没有找到领单用的钥匙，停下'); process.exit(4); }
-  const api = system({ url: process.env.VIDEO_AGENT_URL || 'https://ejspsxjeelhsevldmnhl.supabase.co', key, access: process.env.VIDEO_AGENT_ACCESS });
+  const name = workerName(process.env.FLOW_WORKER_NAME);
+  const main = name === 'CREAT16-FLOW-V5';
+  const api = system({ url: process.env.VIDEO_AGENT_URL || 'https://ejspsxjeelhsevldmnhl.supabase.co', key, access: process.env.VIDEO_AGENT_ACCESS, worker: name });
   const node = (args) => new Promise((resolve) => { const child = spawn(process.execPath, args, { cwd: repo, stdio: 'inherit', windowsHide: true }); child.on('error', () => resolve(1)); child.on('close', (code) => resolve(code ?? 1)); });
   const film = (job, folder) => node([path.join(HERE, 'studio5.mjs'), job, folder]);
   const tell = (kind, detail) => { log(`${kind} ${detail}`); if (config.alertIssue) spawnSync('gh', ['issue', 'comment', String(config.alertIssue), '-R', 'xiandaodashuaige-create/lulian-ai-beauty-ads', '-b', `Flow 出片员工告警｜${kind}｜${String(detail).replace(/\S+@\S+/g, '<mail>').slice(0, 600)}`], { windowsHide: true, timeout: 60_000 }); };
   const signIn = async (id) => {
-    tell('FLOW_SIGN_IN_NEEDED', '创16 上已打开 Flow 登录窗口，登录后关掉它，订单会自动继续');
+    tell('FLOW_SIGN_IN_NEEDED', `${main ? '创16' : name} 上已打开 Flow 登录窗口，登录后关掉它，订单会自动继续`);
     const beat = setInterval(() => void api.beat(id, '拍摄账号需要重新登录，已通知处理', 15), 60_000);
     try { return await node([path.join(HERE, 'sign-in.mjs'), String(process.env.FLOW_PROFILES || '').split(';')[0]]) === 0; } finally { clearInterval(beat); }
   };
@@ -201,9 +216,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // Nothing ordered: an internal test asked for by Claude, inside its own limits.
     const wanted = read(path.join(HERE, 'test-request.json'));
     const tried = path.join(tests, 'tried.json');
-    if (/^[a-z0-9-]{1,40}$/.test(wanted?.run ?? '') && !(read(tried, []).includes(wanted.run))) {
+    // A test is for one named computer, or for the main one; never filmed twice.
+    if (/^[a-z0-9-]{1,40}$/.test(wanted?.run ?? '') && (wanted.on ? wanted.on === name : main) && !(read(tried, []).includes(wanted.run))) {
       mkdirSync(tests, { recursive: true });
       writeFileSync(tried, JSON.stringify([...read(tried, []), wanted.run]));
+      try {
+        await givenFor(read(path.join(HERE, 'examples', `${wanted.brief}.json`)), { download: api.download, folder: path.join(tests, `${wanted.run}-given`),
+          list: async (tag) => JSON.parse(spawnSync('gh', ['api', '-H', 'Accept: application/vnd.github.raw', `repos/xiandaodashuaige-create/lulian-ai-beauty-ads/contents/given/${tag}.json?ref=claude/studio5-given`], { encoding: 'utf8', windowsHide: true, timeout: 60_000 }).stdout) });
+      } catch (error) { tell('TEST_MATERIAL', error.message); }
       await node([path.join(HERE, 'test-loop.mjs'), tests, '--once']);
       fresh = true;
       continue;

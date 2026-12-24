@@ -682,6 +682,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if ((job.market ?? 'MY') !== 'MY') { console.error('studio5 只支持普通话（MY）'); process.exit(2); }
   // Internal tests name an earlier test run instead of a folder.
   if (/^[a-z0-9-]{1,40}$/.test(job.previousRun ?? '')) job.previous = path.join(path.resolve(process.argv[3]), '..', job.previousRun);
+  if (job.given) { job.files = await readJson(path.join(`${path.resolve(process.argv[3])}-given`, 'files.json'), []); if (!job.files.length) { console.error('测试素材没取到'); process.exit(2); } }
   if (/^[a-z0-9-]{1,40}$/.test(job.hostRun ?? '')) {
     const earlier = path.join(path.resolve(process.argv[3]), '..', job.hostRun);
     const { presenter } = await readJson(path.join(earlier, 'plan.json'), {});
