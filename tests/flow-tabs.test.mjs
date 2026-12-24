@@ -34,7 +34,7 @@ const words = {
   zh: { create: '新建项目', box: '您希望创作什么？', price: (n) => `这次会消耗 ${n} 个点数，开始生成吗？`, approve: '批准', started: '已开始生成视频', more: '更多选项', save: '下载', account: 'Google 账号：X (' },
   en: { create: 'New project', box: 'What do you want to create?', price: (n) => `This will use ${n} credits. Start generating?`, approve: 'Approve', started: 'Your video has started', more: 'More options', save: 'Download', account: 'Google Account: X (' },
 };
-async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.com', quiet = false, fails = false, member = true, late = false, flicker = false } = {}) {
+async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.com', quiet = false, fails = false, member = true, late = false, flicker = false, menu = true } = {}) {
   let entered = false;
   const browser = await chromium.launch(existsSync('/opt/pw-browsers/chromium') ? { executablePath: '/opt/pw-browsers/chromium-1243/chrome-linux64/chrome' } : {});
   t.after(() => browser.close());
@@ -67,7 +67,8 @@ async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.co
         const yes = async () => { await post('/approve', { project: '${id}', key: '${chat}' }); location.reload(); };
       </script>`);
     }
-    if (kind === 'project') return html(projects[id].videos.map((video) => `<flow-grid-tile-container style="display:block"><flow-video-tile><img src="${video.src}" width=50 height=50></flow-video-tile><button aria-label="${w.more}" onclick="this.after(this.nextElementSibling.content.cloneNode(true))">⋮</button><template><div><div role=menuitem>download ${w.save}</div><div role=menuitem onclick="const a=document.createElement('a');a.download='clip.mp4';a.href=window.URL.createObjectURL(new Blob(['${video.name}']));a.click()">720p</div></div></template></flow-grid-tile-container>`).join(''));
+    if (kind === 'project') return html(projects[id].videos.map((video) => `<flow-grid-tile-container style="display:block"><flow-video-tile><img src="${video.src}" width=50 height=50></flow-video-tile>${menu ? '' : `<video src="/clip/${encodeURIComponent(video.name)}"></video>`}<button ${menu ? '' : 'hidden'} aria-label="${w.more}" onclick="this.after(this.nextElementSibling.content.cloneNode(true))">⋮</button><template><div><div role=menuitem>download ${w.save}</div><div role=menuitem onclick="const a=document.createElement('a');a.download='clip.mp4';a.href=window.URL.createObjectURL(new Blob(['${video.name}']));a.click()">720p</div></div></template></flow-grid-tile-container>`).join(''));
+    if (kind === 'clip') return route.fulfill({ contentType: 'video/mp4', body: `\0\0\0\x18ftyp${decodeURIComponent(id)}` });
     if (kind === 'thumb') return route.fulfill({ status: 404, body: '' });
     if (url.pathname === '/' && !entered) return html(`<h1>Google Flow</h1><a onclick="fetch('/enter').then(()=>location.reload())">${language === 'zh' ? '使用 Google Flow 创建' : 'Create with Google Flow'}</a>`);
     return html(`<button>Projects</button><button onclick="fetch('/new').then(r=>r.json()).then(r=>location.href='/project/'+r.name)">${w.create}</button>`);
@@ -126,4 +127,13 @@ test('a clip that says "Failed" for a moment and then arrives is not ordered twi
   const made = await flow.shoot('clip-one of the day', folder(), { maxPoints: 5 });
   assert.equal(made.status, 'DONE', JSON.stringify(made.error));
   assert.equal(stats.approvals, 1);
+});
+test('a clip whose download menu does not open is read from the player', only, async (t) => {
+  const { flow, folder, stats } = await fakeFlow(t, { menu: false });
+  const at = folder();
+  const made = await flow.shoot('clip-one of the day', at, { maxPoints: 5 });
+  assert.equal(stats.approvals, 1);
+  assert.match(readFileSync(path.join(at, 'why-download.txt'), 'utf8'), /--- try 1/);
+  assert.equal(made.status, 'DONE', JSON.stringify(made.error));
+  assert.match(readFileSync(made.file, 'latin1'), /ftypclip-one of the day/);
 });

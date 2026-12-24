@@ -144,9 +144,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run);
     const files = ['manifest.json', 'plan.json', ...(code === 0 ? ['final.mp4', 'cover.jpg'] : [])].map((name) => path.join(output, name)).filter((file) => existsSync(file));
     // What the page looked like when a clip went wrong, newest clip last.
-    const troubled = existsSync(output) ? readdirSync(output).filter((step) => existsSync(path.join(output, step, 'why.txt'))).slice(0, 3) : [];
+    const troubled = existsSync(output) ? readdirSync(output).filter((step) => ['why.txt', 'why-download.txt'].some((name) => existsSync(path.join(output, step, name)))).slice(0, 5) : [];
     for (const step of troubled) {
-      for (const name of ['why.txt', 'why-accounts.txt', 'why.png', 'why-media.png']) {
+      for (const name of ['why.txt', 'why-accounts.txt', 'why-download.txt', 'why-download.png', 'why.png', 'why-media.png']) {
         const from = path.join(output, step, name);
         if (!existsSync(from)) continue;
         const to = path.join(output, `${step}-${name}`);

@@ -3,7 +3,7 @@
 // which opens and closes Chrome for every clip and films one at a time.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const HOME = 'https://flow.google.com/';
@@ -156,59 +156,74 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
   const newest = (page) => page.locator('flow-grid-tile-container').filter({ has: page.locator('flow-video-tile') }).first();
 
   // The newest video of this tab's own project, so tabs never mix up clips.
-  const save = (page, folder) => alone(async () => {
+  const save = async (page, folder) => {
     const whys = [];
     for (let attempt = 1; attempt <= 6; attempt += 1) {
-      try {
-        await settle(page);
-        const tile = newest(page);
-        await tile.scrollIntoViewIfNeeded().catch(() => {});
-        await tile.hover({ timeout: 10_000 });
-        // Odd tries take the file from the browser event, even ones from the
-        // folder; which of the two works depends on how Chrome was connected.
-        const byFolder = attempt % 2 === 0;
-        const had = new Set(readdirSync(folder));
-        if (byFolder) {
-          const cdp = await context.newCDPSession(page);
-          await cdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: folder, eventsEnabled: true }).catch(() => {});
-        }
-        const waiting = byFolder ? null : page.waitForEvent('download', { timeout: 45_000 }).catch(() => null);
-        if (attempt % 3) {
-          await tile.locator('button[aria-label="更多选项"], button[aria-label="更多選項"], button[aria-label^="More" i]').first().click({ timeout: 10_000 });
-          await page.getByRole('menuitem', { name: /^\s*(download\s*)?(下载|下載|Download)/i }).first().hover({ timeout: 10_000 });
-          await rest(page, 1200);
-          await page.locator('[role="menuitem"]').filter({ hasText: /720p/ }).filter({ hasNotText: /下载|下載|Download/i }).last().click({ timeout: 10_000, force: true });
-        } else {
-          await tile.click({ timeout: 10_000 });
-          await rest(page, 1500);
-          await page.getByRole('button', { name: /^\s*(download\s*)?(下载|下載|Download)\s*$/i }).first().click({ timeout: 10_000 });
-          await rest(page, 1200);
-          const size = page.locator('[role="menuitem"]').filter({ hasText: /720p/ }).last();
-          if (await shown(size)) await size.click({ force: true });
-        }
-        for (let i = 0; byFolder && i < 45; i += 1) {
-          await sleep(1000);
-          const name = readdirSync(folder).find((one) => !had.has(one) && !/\.(crdownload|tmp|png|txt|json)$/.test(one));
-          if (!name || !statSync(path.join(folder, name)).size) continue;
-          const file = path.join(folder, `flow-${Date.now()}.mp4`);
-          await sleep(1000);
-          renameSync(path.join(folder, name), file);
-          return file;
-        }
-        const download = await waiting;
-        if (download) {
-          const file = path.join(folder, `flow-${Date.now()}.mp4`);
-          await download.saveAs(file);
-          if (statSync(file).size > 0) return file;
-        }
-      } catch (error) { whys.push(String(error.message).split('\n')[0].slice(0, 70)); log(`下载第 ${attempt} 次没成功：${String(error.message).split('\n')[0]}`); }
+      // One attempt per turn: a clip that will not come must not hold up the others.
+      const file = await alone(() => fetchNewest(page, folder, attempt).catch(async (error) => {
+        whys.push(String(error.message).split('\n').slice(0, 1).join('').slice(0, 70));
+        log(`下载第 ${attempt} 次没成功：${whys.at(-1)}`);
+        // What was on the screen at that moment, before anything is reloaded.
+        const tile = await newest(page).evaluate((one) => one.outerHTML.replace(/\s+/g, ' ').slice(0, 3000), undefined, { timeout: 2000 }).catch(() => 'no tile');
+        const menu = await page.$$eval('[role="menuitem"], button', (all) => all.filter((one) => one.getClientRects().length).map((one) => `${one.getAttribute('role') ?? 'button'} | ${one.getAttribute('aria-label') ?? ''} | ${one.innerText.replace(/\s+/g, ' ').slice(0, 40)}`).slice(0, 80)).catch(() => []);
+        appendFileSync(path.join(folder, 'why-download.txt'), [`--- try ${attempt}`, String(error.message).slice(0, 800), tile, ...menu, ''].join('\n').replace(/[\w.+-]+@[\w.-]+/g, '<mail>'));
+        await page.screenshot({ path: path.join(folder, 'why-download.png'), timeout: 5000 }).catch(() => {});
+        return null;
+      }));
+      if (file) return file;
       await page.keyboard.press('Escape').catch(() => {});
-      await rest(page, 4000);
+      await rest(page, 1500);
       await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
-      await rest(page, 5000);
+      await rest(page, 4000);
     }
     throw fault('DOWNLOAD_FAIL', `the clip is made but could not be downloaded: ${whys.slice(-3).join(' / ')}`);
-  });
+  };
+  const fetchNewest = async (page, folder, attempt) => {
+    await settle(page);
+    const tile = newest(page);
+    const target = path.join(folder, `flow-${Date.now()}.mp4`);
+    await tile.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+    await page.mouse.move(2, 2).catch(() => {}); // the buttons only show when the pointer arrives
+    await tile.hover({ timeout: 6000 });
+    // Every third try reads the clip straight from the page's own player.
+    if (attempt % 3 === 2) {
+      await rest(page, 1500);
+      const source = async () => page.$$eval('flow-grid-tile-container video, video', (all) => all.map((one) => one.currentSrc || one.src).filter(Boolean)[0] ?? null).catch(() => null);
+      let from = await tile.locator('video').first().evaluate((one) => one.currentSrc || one.src, undefined, { timeout: 2000 }).catch(() => null);
+      if (!from) { await tile.click({ timeout: 6000 }); await rest(page, 3000); from = await source(); }
+      if (!from) throw new Error('no player on the page');
+      // The page may fetch it itself; if the video host refuses that, the browser session does.
+      const inside = await page.evaluate(async (url) => { const answer = await fetch(url); if (!answer.ok) throw new Error('refused'); const data = new Uint8Array(await answer.arrayBuffer()); let text = ''; for (let i = 0; i < data.length; i += 8192) text += String.fromCharCode(...data.subarray(i, i + 8192)); return btoa(text); }, from).catch(() => null);
+      const bytes = inside ? Buffer.from(inside, 'base64') : await (await context.request.get(from, { timeout: 45_000 })).body();
+      if (bytes.subarray(4, 8).toString('latin1') !== 'ftyp') throw new Error('the player gave no video file');
+      writeFileSync(target, bytes);
+      return target;
+    }
+    const byFolder = attempt % 3 === 0;
+    const had = new Set(readdirSync(folder));
+    if (byFolder) {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: folder, eventsEnabled: true }).catch(() => {});
+    }
+    const waiting = byFolder ? null : page.waitForEvent('download', { timeout: 45_000 }).catch(() => null);
+    await tile.locator('button[aria-label="更多选项"], button[aria-label="更多選項"], button[aria-label^="More" i]').first().click({ timeout: 6000 });
+    await page.getByRole('menuitem', { name: /^\s*(download\s*)?(下载|下載|Download)/i }).first().hover({ timeout: 6000 });
+    await rest(page, 1200);
+    await page.locator('[role="menuitem"]').filter({ hasText: /720p/ }).filter({ hasNotText: /下载|下載|Download/i }).last().click({ timeout: 6000, force: true });
+    for (let i = 0; byFolder && i < 45; i += 1) {
+      await sleep(1000);
+      const name = readdirSync(folder).find((one) => !had.has(one) && !/\.(crdownload|tmp|png|txt|json)$/.test(one));
+      if (!name || !statSync(path.join(folder, name)).size) continue;
+      await sleep(1000);
+      renameSync(path.join(folder, name), target);
+      return target;
+    }
+    const download = await waiting;
+    if (!download) throw new Error('no file arrived');
+    await download.saveAs(target);
+    if (!statSync(target).size) throw new Error('the file is empty');
+    return target;
+  };
 
   /** Leaves what the pages said and looked like, without the account name. */
   const explain = async (page, media, error, folder) => {
