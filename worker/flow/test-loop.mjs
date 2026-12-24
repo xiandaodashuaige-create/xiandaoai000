@@ -145,7 +145,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     const code = await shoot([path.join(HERE, 'studio5.mjs'), path.join(HERE, 'examples', `${next.brief}.json`), output], next.run);
     report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run);
-    const files = ['manifest.json', 'plan.json', ...(code === 0 ? ['final.mp4', 'cover.jpg'] : [])].map((name) => path.join(output, name)).filter((file) => existsSync(file));
+    const files = ['manifest.json', 'plan.json', 'materials.json', ...(code === 0 ? ['final.mp4', 'cover.jpg'] : [])].map((name) => path.join(output, name)).filter((file) => existsSync(file));
     // What the page looked like when a clip went wrong, newest clip last.
     const troubled = existsSync(output) ? readdirSync(output).filter((step) => ['why.txt', 'why-download.txt'].some((name) => existsSync(path.join(output, step, name)))).slice(0, 5) : [];
     for (const step of troubled) {

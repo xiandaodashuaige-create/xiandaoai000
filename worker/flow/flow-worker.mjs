@@ -213,6 +213,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     gh('upload', 'studio5-orders', file, '--clobber');
   };
   // Asked for once, by name, in test-request.json.
+  const lookedAt = (run) => {
+    const from = path.join(tests, run, 'materials.json');
+    const to = path.join(tests, `looked-at-${run}.json`);
+    if (existsSync(to) || !existsSync(from)) return;
+    writeFileSync(to, JSON.stringify(read(from, []).map(({ id, kind, seen, shows, looks, method, show, seconds }) => ({ id, kind, seen, shows, looks, method, show, seconds })), null, 1));
+    spawnSync('gh', ['release', 'upload', 'studio5-orders', to, '--clobber', '-R', 'xiandaodashuaige-create/lulian-ai-beauty-ads'], { windowsHide: true, timeout: 60_000 });
+  };
   const inventory = (tag) => {
     const file = path.join(tests, `inventory-${tag}.json`);
     if (existsSync(file)) return;
@@ -244,6 +251,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // Nothing ordered: an internal test asked for by Claude, inside its own limits.
     const wanted = read(path.join(HERE, 'test-request.json'));
     if (main && /^[a-z0-9-]{1,40}$/.test(wanted?.inventory ?? '')) try { inventory(wanted.inventory); } catch (error) { log(`inventory ${error.message}`); }
+    if (main && /^lulian-\d{1,3}$/.test(wanted?.lookedAt ?? '')) lookedAt(wanted.lookedAt);
     const tried = path.join(tests, 'tried.json');
     // A test is for one named computer, or for the main one; never filmed twice.
     if (/^[a-z0-9-]{1,40}$/.test(wanted?.run ?? '') && (wanted.on ? wanted.on === name : main) && !(read(tried, []).includes(wanted.run))) {
