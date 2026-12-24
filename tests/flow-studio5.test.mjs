@@ -115,6 +115,21 @@ test('no points are spent when the free local steps fail', async () => {
   assert.equal(shots.length, 0);
 });
 
+test('everything missing is told at once, before a point is spent', async () => {
+  const { output, tools, shots } = await setup({ ready: async () => ['flow_account_not_logged_in', 'disk_nearly_full'] });
+  const result = await flowVideo(job, output, tools, quiet);
+  assert.equal(result.error, 'flow_account_not_logged_in + disk_nearly_full');
+  assert.equal(result.totalPoints, 0);
+  assert.equal(shots.length, 0);
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ready-'));
+  const before = { ...process.env };
+  Object.assign(process.env, { FLOW_PROFILES: path.join(root, 'none'), FLOW_ACCOUNTS: 'a@example.com' });
+  delete process.env.FLOW_TABS;
+  await writeFile(path.join(root, 'package.json'), '{}');
+  await mkdir(path.join(root, 'node_modules', 'playwright'), { recursive: true });
+  await writeFile(path.join(root, 'node_modules', 'playwright', 'index.js'), 'module.exports = { chromium: {} };');
+  try { assert.deepEqual(await localTools(root, { customer: 'x', market: 'MY' }).ready(root), ['speech_checker_missing', 'flow_account_not_logged_in']); } finally { process.env = before; }
+});
 test('an unclear line is shot once more, the better take is kept and staff are told', { timeout: 240_000 }, async () => {
   const scores = [0.6, 0.5, 0.95, 0.95, 0.95];
   const { output, tools, shots } = await setup({ score: async () => scores.shift() });

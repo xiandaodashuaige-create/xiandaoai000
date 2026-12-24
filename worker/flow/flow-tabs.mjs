@@ -79,7 +79,7 @@ export async function openChrome({ chromium, profile, downloads }) {
   return { context, close: async () => {
     const cdp = await browser.newBrowserCDPSession().catch(() => null);
     await Promise.race([cdp?.send('Browser.close').catch(() => {}), sleep(3000)]);
-    if (await Promise.race([gone.then(() => false), sleep(6000).then(() => true)])) { child.kill(); await Promise.race([gone, sleep(3000)]); }
+    if (await Promise.race([gone.then(() => false), sleep(25_000).then(() => true)])) { child.kill(); await Promise.race([gone, sleep(3000)]); }
     await Promise.race([browser.close().catch(() => {}), sleep(2000)]);
     await sleep(2000);
   } };

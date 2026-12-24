@@ -7,7 +7,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { access, appendFile, copyFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { access, appendFile, copyFile, mkdir, readFile, readdir, rename, statfs, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -183,6 +183,25 @@ export function localTools(runner, { customer, market }) {
     /** How many clips may be filmed at once. */
     get lanes() { return tabsWork ? 3 : 1; },
     async close() { await tabs?.close(); tabs = null; },
+    /** Everything filming needs, looked at once before a point is spent: all faults together, not one per run. */
+    async ready(folder) {
+      const faults = [];
+      if (!(await exists(python)) || !(await exists(path.join(runner, 'qa_voice.py')))) faults.push('speech_checker_missing');
+      const disk = await statfs(folder).catch(() => null);
+      if (disk && disk.bavail * disk.bsize < 3e9) faults.push('disk_nearly_full');
+      if (tabsWork) {
+        let open = null;
+        let why = 'flow_account_not_logged_in';
+        if (!accounts.length) accounts.push(...list((await readJson(path.join(runner, 'config.json'), {})).flowEmail));
+        for (const email of accounts) {
+          const owner = createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 8);
+          try { open = await openTabs(owner, email, folder); } catch (error) { why = `chrome_failed:${error.code ?? ''} ${String(error.message).split('\n')[0]}`; }
+          if (open) break;
+        }
+        if (!open) faults.push(why);
+      }
+      return faults;
+    },
     async ask({ prompt }) {
       // An empty folder and no connectors: the writer needs the brief, not a
       // project to read. An older claude without these options gets a plain call.
@@ -406,6 +425,10 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       return { file: ctaFile, seconds: (await heard(ctaFile, 'cta')).at(-1)?.end ?? await secondsOf(ctaFile) };
     })());
 
+    await mkdir(at('ready'), { recursive: true });
+    const faults = await timed('ready', async () => (await tools.ready?.(at('ready'))) ?? []);
+    if (faults.length) throw new Error(faults.join(' + '));
+
     // Scenes and cover do not need the presenter, so they are filmed beside her.
     const extras = [...Object.entries(plan.broll).map(([id, scene], index) => ({ id, name: `B${index + 1}`, prompt: sceneText(plan, scene) })), { name: 'C1', prompt: coverText(plan) }];
     const filmed = {};
@@ -510,5 +533,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const customer = String(job.customer ?? 'default').replace(/[^\w-]/g, '_');
   const manifest = await flowVideo(job, path.resolve(process.argv[3]), localTools(runner, { customer, market: 'MY' }));
   console.log('v5 工单结束：', manifest.status, manifest.deliverable ?? manifest.error, '总点数', manifest.totalPoints);
-  process.exitCode = manifest.status === 'DONE' ? 0 : manifest.error === 'flow_account_not_logged_in' ? 3 : 1;
+  process.exitCode = manifest.status === 'DONE' ? 0 : manifest.error?.includes('flow_account_not_logged_in') ? 3 : 1;
 }

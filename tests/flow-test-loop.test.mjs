@@ -88,3 +88,18 @@ test('the sign-in window opens on the screen, before filming, and filming goes o
   assert.match(first, /user-data-dir=\S+p1 .*--window-position=80,40/);
   assert.equal(second, 'filming');
 });
+test('a newly opened window takes over and the older one ends', { skip: process.platform === 'win32' }, () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'loop-'));
+  const copy = path.join(root, 'repo', 'worker', 'flow');
+  const out = path.join(root, 'out');
+  const fake = (name, body) => { writeFileSync(path.join(root, name), `#!/bin/sh\n${body}\n`); chmodSync(path.join(root, name), 0o755); };
+  execFileSync('mkdir', ['-p', copy]);
+  execFileSync('cp', [new URL('../worker/flow/test-loop.mjs', import.meta.url).pathname, copy]);
+  writeFileSync(path.join(copy, 'test-request.json'), '{"run":"t-1","brief":"lash"}');
+  // While the old window films, a new one claims the work.
+  writeFileSync(path.join(copy, 'studio5.mjs'), `import fs from 'node:fs'; fs.writeFileSync('${out}/loop-owner.json', '{"me":"new"}'); process.exitCode = 3;`);
+  fake('git', 'exit 0'); fake('gh', 'exit 1');
+  const said = execFileSync(process.execPath, [path.join(copy, 'test-loop.mjs'), out], { env: { ...process.env, PATH: `${root}:${process.env.PATH}`, FLOW_PROFILES: `${root}/p1` }, encoding: 'utf8', timeout: 30_000 });
+  assert.match(said, /旧窗口到此结束/);
+  assert.doesNotMatch(said, /需要登录/);
+});

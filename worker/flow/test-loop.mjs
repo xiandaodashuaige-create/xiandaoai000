@@ -3,7 +3,7 @@
 // each time test-request.json names a new run, and stops by itself.
 //   node worker/flow/test-loop.mjs <output folder>
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -51,7 +51,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
   const say = (text) => console.log(`${new Date().toLocaleTimeString()} ${text}`);
   const otherRun = () => process.platform === 'win32' && Number(spawnSync('powershell', ['-NoProfile', '-Command',
-    "@(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like '*studio5.mjs*' }).Count"], { encoding: 'utf8', windowsHide: true }).stdout) > 0;
+    "@(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like '*studio5.mjs*' -or $_.CommandLine -like '*sign-in.mjs*' }).Count"], { encoding: 'utf8', windowsHide: true }).stdout) > 0;
+  // Two windows would pull the same Chrome out of each other's hands and lose
+  // the sign-in, so the window opened last works and an older one ends.
+  const owner = path.join(root, 'loop-owner.json');
+  const me = carried.me ?? `${process.pid}-${Date.now()}`;
+  mkdirSync(root, { recursive: true });
+  if (!carried.me) writeFileSync(owner, JSON.stringify({ me }));
+  const replaced = () => (read(owner)?.me ?? me) !== me;
   // Best effort: a failed report must never stop the shoot.
   let known = false;
   const report = (state, run, note) => {
@@ -90,9 +97,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   report('started');
   let waiting = '';
   let logins = 0;
-  const signIn = () => {
+  const signIn = async () => {
     const profile = String(process.env.FLOW_PROFILES || '').split(';')[0];
     if (!profile || logins >= 3) return false;
+    for (let i = 0; i < 40 && otherRun(); i += 1) { if (!i) say('旧窗口还在用这个 Chrome，等它结束再打开登录页'); await sleep(15); }
+    if (replaced()) return false;
     logins += 1;
     say('需要登录 Flow。Chrome 现在会开在屏幕左上方：');
     say('  1 看到「使用 Google Flow 创建」就点它  2 登录有点数的账号  3 看到自己的项目页后，关掉那个 Chrome');
@@ -103,13 +112,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // The last run ended at the sign-in page: ask first, do not film into it again.
   const latest = (existsSync(root) ? readdirSync(root) : []).map((name) => path.join(root, name, 'manifest.json')).filter((file) => existsSync(file))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
-  if (latest && !carried.started && read(latest)?.error === 'flow_account_not_logged_in') signIn();
+  if (latest && !carried.started && read(latest)?.error?.includes('flow_account_not_logged_in')) await signIn();
   let lastReport = Date.now();
   for (;;) {
+    if (replaced()) { say('你打开了新的窗口，这个旧窗口到此结束，可以关掉'); break; }
     spawnSync('git', ['pull', '--ff-only', '--quiet'], { cwd: repo, windowsHide: true, timeout: 120_000 });
     if (readFileSync(self, 'utf8') !== source) {
       say('程序有更新，自动换成新版');
-      const state = JSON.stringify({ started, tried: [...tried] });
+      const state = JSON.stringify({ started, me, tried: [...tried] });
       process.exitCode = spawnSync(process.execPath, [self, ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, STUDIO5_LOOP_STATE: state } }).status ?? 1;
       break;
     }
@@ -149,7 +159,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     say(code === 0 ? `${next.run} 拍完，已传给 Claude` : `${next.run} 没拍完，已把原因传给 Claude`);
     // Signing in needs the owner; the window that started this loop handles it.
     if (code === 3) {
-      if (!signIn()) { process.exitCode = 3; break; }
+      if (replaced()) continue;
+      if (!await signIn()) { process.exitCode = 3; break; }
       tried.delete(next.run);
     }
   }
