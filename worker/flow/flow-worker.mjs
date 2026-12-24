@@ -244,6 +244,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const version = () => String(spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', windowsHide: true }).stdout).trim();
   const mine = version();
   log(`start ${mine.slice(0, 8)}`);
+  // The cut-out model is fetched once, beside everything else; it leaves no program running.
+  spawn(path.join(runner, 'asr-venv', 'Scripts', 'python.exe'), ['-c', "from rembg import new_session; new_session('u2net_human_seg')"], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
   // Orders this computer was still working on when it was switched off.
   for (const name of readdirSync(results)) {
     const folder = path.join(results, name);

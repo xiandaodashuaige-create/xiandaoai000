@@ -67,12 +67,11 @@ test('changing the cover films nothing, changing one line films that line with t
   assert.equal(v1.status, 'DONE', v1.error);
   const filmed = shots.length;
   // Lines 2 to 4 are filmed side by side from her picture, each in its own project.
-  const ofHer = (shot) => shot.images && !shot.prompt.includes('纯绿色幕布');
-  const beside = shots.filter(ofHer);
+  const beside = shots.filter((shot) => shot.images);
   assert.equal(beside.length, 3);
   assert.equal(new Set(beside.map((shot) => shot.lane)).size, 3);
   assert.ok(beside.every((shot) => shot.images[0].endsWith('host.jpg') && !shot.chatUrl));
-  assert.equal(filmed, 4 + Object.keys(approved.broll).length + 1);
+  assert.equal(filmed, 4 + Object.keys(approved.broll).length, 'the cover is a still of her, not a clip');
 
   const v2 = await flowVideo({ ...base, previous: first, revision: '封面字改一下' }, path.join(root, 'v2'), tools('cover'), quiet);
   assert.equal(v2.status, 'DONE', v2.error);
@@ -93,7 +92,7 @@ test('changing the cover films nothing, changing one line films that line with t
   const known = shots.length;
   const next = await flowVideo({ ...base, plan: approved, host: { picture: path.join(first, 'host.jpg'), presenter: approved.presenter } }, path.join(root, 'v5'), tools(), quiet);
   assert.equal(next.status, 'DONE', next.error);
-  assert.equal(shots.slice(known).filter(ofHer).length, 4);
+  assert.equal(shots.slice(known).filter((shot) => shot.images).length, 4);
   assert.equal(shots.length, known + filmed);
   shots.length = known;
   // A line that Flow takes away is filmed again from her picture, not strung onto another clip.
@@ -110,7 +109,7 @@ test('changing the cover films nothing, changing one line films that line with t
   shots.length = known;
   // Another presenter asked for: her own first line comes first, then the rest side by side.
   await flowVideo({ ...base, plan: approved, host: { picture: path.join(first, 'host.jpg'), presenter: 'someone else' } }, path.join(root, 'v6'), tools(), quiet);
-  assert.equal(shots.slice(known).filter(ofHer).length, 3);
+  assert.equal(shots.slice(known).filter((shot) => shot.images).length, 3);
   shots.length = known;
 
   const theirs = await flowVideo({ ...base, customer: 'two', previous: first, revision: '封面字改一下' }, path.join(root, 'v4'), tools('cover'), quiet);

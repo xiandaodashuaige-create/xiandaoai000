@@ -165,8 +165,8 @@ export async function cutOut(shot) {
   return sharp(data, { raw: { width, height, channels: 4 } }).png().toBuffer();
 }
 
-export async function coverBase(shot, output) {
-  const cutout = await cutOut(shot);
+export async function coverBase(shot, output, cut = null) {
+  const cutout = cut ? await readFile(cut) : await cutOut(shot);
   // No clean cut-out: the full photo still makes a good poster.
   if (!cutout) {
     // The headline fills the top third, so the photo goes below it and her face
@@ -290,15 +290,15 @@ function soundEffects({ cuts, captions, total }) {
   return wav;
 }
 
-/** takes[i] = {file, beats}, broll = {id: file}, coverFile, cta = {file, seconds}, music = file */
-export async function composeAd({ plan, takes, broll, coverFile, cta, music, workdir }) {
+/** takes[i] = {file, beats}, broll = {id: file}, coverFile or coverStill = {frame, cut}, cta = {file, seconds}, music = file */
+export async function composeAd({ plan, takes, broll, coverFile, coverStill = null, cta, music, workdir }) {
   await ensureFonts(workdir);
   const timeline = buildTimeline(plan, takes, cta.seconds);
   const { cuts, captions, voices, ctaStart, total } = timeline;
   const at = (name) => path.join(workdir, name);
-  await run(['-ss', '1.2', '-i', coverFile, '-frames:v', '1', at('cover-shot.png')], workdir);
+  if (!coverStill) await run(['-ss', '1.2', '-i', coverFile, '-frames:v', '1', at('cover-shot.png')], workdir);
   await run(['-ss', '1', '-i', Object.values(broll).at(-1) ?? takes.at(-1).file, '-frames:v', '1', at('scene.png')], workdir);
-  await Promise.all([coverBase(at('cover-shot.png'), at('cover-base.png')), calm(at('scene.png'), at('calm.png'))]);
+  await Promise.all([coverBase(coverStill?.frame ?? at('cover-shot.png'), at('cover-base.png'), coverStill?.cut), calm(at('scene.png'), at('calm.png'))]);
 
   const files = [];
   let talking = 0;

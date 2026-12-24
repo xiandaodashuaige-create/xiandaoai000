@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import sharp from 'sharp';
 import ffmpegPath from 'ffmpeg-static';
 import { spawnSync } from 'node:child_process';
 import { extendText, flowVideo, localTools, outOfPoints, phrasesFor, presenterText, speechFrom } from '../worker/flow/studio5.mjs';
@@ -80,8 +81,8 @@ test('a whole ad is finished from Flow clips and the points are added up', { tim
   const { output, tools, shots } = await setup();
   const manifest = await flowVideo(job, output, tools, quiet);
   assert.equal(manifest.status, 'DONE', manifest.error);
-  assert.equal(shots.length, 8); // 4 presenter, 3 scenes, 1 cover
-  assert.equal(manifest.usage.flowPoints, 40);
+  assert.equal(shots.length, 7); // 4 presenter, 3 scenes; the cover is a still of her
+  assert.equal(manifest.usage.flowPoints, 35);
   assert.ok(manifest.seconds > 8);
   // The presenter is one conversation on the original model; scenes use Lite.
   assert.deepEqual(shots.slice(0, 4).map((shot) => [shot.chatUrl ?? null, shot.maxPoints]), [[null, 30], ['chat', 30], ['chat', 30], ['chat', 30]]);
@@ -90,8 +91,8 @@ test('a whole ad is finished from Flow clips and the points are added up', { tim
   // Started again after a crash: nothing is shot or charged a second time.
   const again = await flowVideo(job, output, tools, quiet);
   assert.equal(again.status, 'DONE', again.error);
-  assert.equal(shots.length, 8);
-  assert.equal(again.usage.flowPoints, 40);
+  assert.equal(shots.length, 7);
+  assert.equal(again.usage.flowPoints, 35);
 });
 
 test('refunded failures are retried, possibly charged ones are not', async () => {
@@ -135,7 +136,7 @@ test('an unclear line is shot once more, the better take is kept and staff are t
   const { output, tools, shots } = await setup({ score: async (_clip, _line, folder) => (folder.endsWith('A1') ? first.shift() : 0.95) });
   const manifest = await flowVideo(job, output, tools, quiet);
   assert.equal(manifest.status, 'DONE', manifest.error);
-  assert.equal(shots.length, 9);
+  assert.equal(shots.length, 8);
   assert.equal(manifest.voiceScores[0], 0.6);
   assert.match(manifest.qaNote, /第 1 句/);
 });
@@ -236,7 +237,7 @@ test('an account that runs out is replaced and the presenter starts again on the
     assert.deepEqual(calls.slice(0, 7), ['p1 ok new', 'p1 ok chat', 'p1 dry chat', 'p2 ok new', 'p2 ok chat', 'p2 ok chat', 'p2 ok chat']);
     assert.ok(calls.slice(7).every((call) => call === 'p2 ok new')); // scenes and cover stay on the working account
     assert.match(manifest.notes.join(), /已自动换账号/);
-    assert.equal(manifest.usage.flowPoints, 5 * 10); // what the first account spent is counted too
+    assert.equal(manifest.usage.flowPoints, 5 * 9); // what the first account spent is counted too
   });
 });
 
@@ -288,7 +289,7 @@ test('scenes and cover are filmed beside the presenter, and her other lines side
   } };
   const manifest = await flowVideo({ ...job, plan: plan() }, path.join(output, 'beside'), own, quiet);
   assert.equal(manifest.status, 'DONE', manifest.error);
-  assert.equal(most, 5, 'two for scenes, three for her other lines');
+  assert.ok(most >= 4, `scenes and her other lines at the same time: ${most}`);
   assert.ok(order.indexOf('+B1') < order.indexOf('-A1'), 'scenes wait for nobody');
   assert.ok(order.indexOf('-A1') < order.indexOf('+A2') && order.indexOf('+A4') < order.indexOf('-A2'));
   assert.equal(closed, 1);
@@ -302,18 +303,34 @@ test('an unclear line filmed from her picture is filmed once more, beside the ot
   assert.equal(manifest.steps.filter((step) => step.name === 'A3').length, 2);
   assert.equal(manifest.voiceScores[2], 0.97);
   assert.equal(manifest.qaNote, undefined);
-  assert.equal(shots.filter((shot) => shot.images && !shot.prompt.includes('纯绿色幕布')).length, 4, 'lines 2 to 4 and the second take of line 3');
+  assert.equal(shots.filter((shot) => shot.images).length, 4, 'lines 2 to 4 and the second take of line 3');
 });
 
-test('the cover shows the presenter of this film, from her picture; without leave it is filmed from words', { timeout: 240_000 }, async () => {
-  const first = await setup();
-  const manifest = await flowVideo({ ...job, plan: plan() }, path.join(first.output, 'cover'), { ...first.tools, lanes: 4, mayUpload: true }, quiet);
+test('the cover is the presenter of this film: a chosen still, cut out, no clip of its own; a change keeps it', { timeout: 240_000 }, async () => {
+  const asked = [];
+  const cuts = [];
+  const { output, tools, shots } = await setup({
+    look: async ({ prompt }) => { asked.push(prompt); return { best: 2 }; },
+    cut: async (picture, to) => { cuts.push(picture); await writeFile(to, await sharp({ create: { width: 300, height: 500, channels: 4, background: { r: 200, g: 120, b: 90, alpha: 1 } } }).png().toBuffer()); return true; },
+  });
+  const first = path.join(output, 'one');
+  const manifest = await flowVideo({ ...job, customer: 'c', plan: plan() }, first, tools, quiet);
   assert.equal(manifest.status, 'DONE', manifest.error);
-  const cover = first.shots.filter((shot) => shot.prompt.includes('纯绿色幕布'));
-  assert.equal(cover.length, 1);
-  assert.match(cover[0].prompt, /参考图里的这个人/);
-  assert.ok(cover[0].images[0].endsWith('host.jpg'));
-  const second = await setup();
-  await flowVideo({ ...job, plan: plan() }, path.join(second.output, 'cover'), { ...second.tools, lanes: 4 }, quiet);
-  assert.equal(second.shots.filter((shot) => shot.prompt.includes('纯绿色幕布') && !shot.images).length, 1);
+  assert.equal(shots.filter((shot) => shot.prompt.includes('绿色幕布')).length, 0);
+  assert.equal(asked.length, 1);
+  assert.equal(cuts.length, 1);
+  const filmed = shots.length;
+  const changed = { ...plan(), cover: { ...plan().cover, line1: '换一个' } };
+  tools.ask = async ({ prompt }) => (prompt.includes('INVENTED FACTS') ? { unsupported: [] } : { understood: 'x', parts: ['cover'], plan: changed, lasting: [] });
+  const second = await flowVideo({ ...job, customer: 'c', previous: first, revision: '封面换字' }, path.join(output, 'two'), tools, quiet);
+  assert.equal(second.status, 'DONE', second.error);
+  assert.equal(shots.length, filmed);
+  assert.equal(asked.length, 1, 'the same still again');
+});
+
+test('without a cut-out the still itself makes the cover, and the film is finished', { timeout: 240_000 }, async () => {
+  const { output, tools } = await setup({ cut: async () => false, look: async () => { throw new Error('no answer'); } });
+  const manifest = await flowVideo({ ...job, plan: plan() }, path.join(output, 'plain'), tools, quiet);
+  assert.equal(manifest.status, 'DONE', manifest.error);
+  assert.ok(manifest.cover);
 });
