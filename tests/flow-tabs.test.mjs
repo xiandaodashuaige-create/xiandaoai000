@@ -34,7 +34,7 @@ const words = {
   zh: { create: '新建项目', box: '您希望创作什么？', price: (n) => `这次会消耗 ${n} 个点数，开始生成吗？`, approve: '批准', started: '已开始生成视频', more: '更多选项', save: '下载', account: 'Google 账号：X (' },
   en: { create: 'New project', box: 'What do you want to create?', price: (n) => `This will use ${n} credits. Start generating?`, approve: 'Approve', started: 'Your video has started', more: 'More options', save: 'Download', account: 'Google Account: X (' },
 };
-async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.com', quiet = false, fails = false, member = true, late = false } = {}) {
+async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.com', quiet = false, fails = false, member = true, late = false, flicker = false } = {}) {
   let entered = false;
   const browser = await chromium.launch(existsSync('/opt/pw-browsers/chromium') ? { executablePath: '/opt/pw-browsers/chromium-1243/chrome-linux64/chrome' } : {});
   t.after(() => browser.close());
@@ -53,8 +53,8 @@ async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.co
       const { project, key } = route.request().postDataJSON();
       const mine = projects[project].chats[key];
       if (mine.state !== 'asked') return route.fulfill({ json: {} });
-      mine.state = fails ? 'failed' : 'started'; stats.approvals += 1; stats.active += 1; stats.most = Math.max(stats.most, stats.active);
-      setTimeout(() => { stats.active -= 1; if (!fails) projects[project].videos.unshift({ src: `/thumb/${mine.text.slice(0, 7)}`, name: mine.text }); }, 1500);
+      mine.state = fails || flicker ? 'failed' : 'started'; stats.approvals += 1; stats.active += 1; stats.most = Math.max(stats.most, stats.active);
+      setTimeout(() => { stats.active -= 1; mine.state = fails ? 'failed' : 'started'; if (!fails) projects[project].videos.unshift({ src: `/thumb/${mine.text.slice(0, 7)}`, name: mine.text }); }, 1500);
       return route.fulfill({ json: {} });
     }
     if (kind === 'project' && part === 'chat') {
@@ -120,4 +120,10 @@ test('an approve button that comes late and is not a real button is still found,
   assert.equal(made.status, 'DONE', JSON.stringify(made.error));
   assert.equal(stats.approvals, 1);
   assert.equal(Object.keys(Object.values(projects)[0].chats).length, 1);
+});
+test('a clip that says "Failed" for a moment and then arrives is not ordered twice', only, async (t) => {
+  const { flow, folder, stats } = await fakeFlow(t, { flicker: true });
+  const made = await flow.shoot('clip-one of the day', folder(), { maxPoints: 5 });
+  assert.equal(made.status, 'DONE', JSON.stringify(made.error));
+  assert.equal(stats.approvals, 1);
 });

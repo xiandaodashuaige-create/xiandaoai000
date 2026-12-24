@@ -22,7 +22,7 @@ const MAX_LINE = 28;
 // not extend a clip, so its presenter changes face and clothes between lines.
 const POINTS = { original: 30, lite: 7 };
 const LITE = '【模型要求】这次请务必使用 Veo 3.1 Lite（最省点数的 Lite 模型）来生成，不要用 Fast 或 Quality。';
-const CLEAN = '画面上不要任何字幕、标题字、贴纸和平台图标，招牌和屏幕留空；真实手持拍摄质感，自然光，人物自然。';
+const CLEAN = '画面上不要任何字幕、标题字、贴纸和平台图标，背景墙上不要任何字母、文字或招牌，屏幕留空；真实手持拍摄质感，自然光，人物自然。';
 const ASK = '请直接生成 1 段 8 秒、9:16 竖屏视频，不要提问。';
 
 const readJson = async (file, fallback) => { try { return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')); } catch { return fallback; } };
@@ -43,6 +43,8 @@ function command(program, args, { input, cwd, timeoutMs = 900_000, shell = false
   });
 }
 
+// The cheap model needs it said, or its people do not match the presenter.
+const looks = (people) => (/Chinese/i.test(people) ? '（东亚华人面孔）' : '');
 export const presenterText = (plan, segment, lite = false) => [...(lite ? [LITE] : []),
   `${ASK}主播：${plan.presenter}，衣领夹着小麦克风。地点：${segment.setting}。状态：${segment.mood}。正面对着镜头，一开始就说话，语速快、有激情，像带货主播。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
@@ -50,8 +52,8 @@ export const extendText = (segment) => [
   `把刚才这段视频向后延长 8 秒，直接生成，不要提问。同一个人、同样的脸、发型、衣服和领夹麦，继续对着镜头说话，语速快、有激情。状态：${segment.mood}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
 // Flow keeps failing on scenes that name a messaging platform.
-export const sceneText = (plan, scene) => [LITE, `${ASK}只要画面和现场环境声，不要任何人说话、不要旁白、不要音乐。`, `场景：${scene.replace(/whats\s*app/gi, '聊天软件')}。画面里的人都是：${plan.people}。`, CLEAN].join('\n');
-export const coverText = (plan) => [LITE, `${ASK}人物：${plan.presenter}。半身居中，背景是完全均匀的纯绿色幕布。全程保持一个夸张的惊喜表情：张嘴、睁大眼、一只手指向上方。不说话。`, CLEAN, '不要音乐。'].join('\n');
+export const sceneText = (plan, scene) => [LITE, `${ASK}只要画面和现场环境声，不要任何人说话、不要旁白、不要音乐。`, `场景：${scene.replace(/whats\s*app/gi, '聊天软件')}。画面里的人都是：${plan.people}${looks(plan.people)}。`, CLEAN].join('\n');
+export const coverText = (plan) => [LITE, `${ASK}人物：${plan.presenter}${looks(plan.presenter)}。半身居中，背景是完全均匀的纯绿色幕布。全程保持一个夸张的惊喜表情：张嘴、睁大眼、一只手指向上方。不说话。`, CLEAN, '不要音乐。'].join('\n');
 
 const RATE = 16000;
 /** Spoken stretches in 16 kHz mono sound. The bar sits between this clip's own
@@ -451,6 +453,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let chat = null;
     let restarts = 0;
     const checks = [];
+    const redo = [];
     startBeside();
     for (let index = 0; index < plan.segments.length; index += 1) {
       const segment = plan.segments[index];
@@ -485,8 +488,10 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         return part;
       };
       let file = await own(shot);
-      let score = extended ? null : await timed('check', () => tools.score(file, segment.line, at(name)));
-      // Later lines continue the same conversation, so only a fresh clip can be redone.
+      // In one conversation the next line is filmed while this one is checked.
+      const later = !lite;
+      let score = later ? null : await timed('check', () => tools.score(file, segment.line, at(name)));
+      // Without a conversation each clip stands alone and can be redone at once.
       if (score !== null && score < GOOD_ENOUGH) {
         const first = { file, score, shot };
         await rename(at(name, 'clip.json'), at(name, 'clip-first.json'));
@@ -504,10 +509,25 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       if (!speech.length) throw new Error(`flow_no_speech:${name}`);
       const take = { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) };
       takes.push(take);
-      // A continued line is never redone, so its check need not hold up the next.
-      if (extended) checks.push(settled(scoring(async () => { take.score = await tools.score(file, segment.line, at(name)); note(take.score); })));
+      if (later) checks.push(settled((async () => {
+        await scoring(async () => { take.score = await timed('check', () => tools.score(file, segment.line, at(name))); });
+        // A clip that began a conversation can be filmed once more by itself.
+        if (!extended && take.score !== null && take.score < GOOD_ENOUGH) redo.push({ take, name, fresh, own, segment });
+        else note(take.score);
+        take.note = note;
+      })()));
     }
     await Promise.all(checks);
+    for (const { take, name, fresh, own, segment } of redo.filter((one) => takes.includes(one.take))) {
+      await rename(at(name, 'clip.json'), at(name, 'clip-first.json')).catch(() => {});
+      try {
+        const file = await own(await fresh());
+        const score = await tools.score(file, segment.line, at(name));
+        const speech = await heard(file, name);
+        if (score > take.score && speech.length) Object.assign(take, { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) });
+      } catch (error) { if (/^flow_no_points/.test(error.message)) throw error; manifest.notes.push(`${name} 重拍失败：${error.message}`); }
+      take.note(take.score);
+    }
     if (beside) (await beside).get();
     await filmExtras(); // whatever is left, or everything when only one clip at a time is possible
     const { cover, ...broll } = filmed;

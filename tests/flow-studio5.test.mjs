@@ -131,8 +131,8 @@ test('everything missing is told at once, before a point is spent', async () => 
   try { assert.deepEqual(await localTools(root, { customer: 'x', market: 'MY' }).ready(root), ['speech_checker_missing', 'flow_account_not_logged_in']); } finally { process.env = before; }
 });
 test('an unclear line is shot once more, the better take is kept and staff are told', { timeout: 240_000 }, async () => {
-  const scores = [0.6, 0.5, 0.95, 0.95, 0.95];
-  const { output, tools, shots } = await setup({ score: async () => scores.shift() });
+  const first = [0.6, 0.5];
+  const { output, tools, shots } = await setup({ score: async (_clip, _line, folder) => (folder.endsWith('A1') ? first.shift() : 0.95) });
   const manifest = await flowVideo(job, output, tools, quiet);
   assert.equal(manifest.status, 'DONE', manifest.error);
   assert.equal(shots.length, 9);

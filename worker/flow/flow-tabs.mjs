@@ -242,14 +242,21 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
       const send = async (text) => {
         await box.click({ timeout: 30_000 });
         await box.fill(text);
-        const button = page.getByRole('button', { name: /开始生成|发送|傳送|提交|^\s*(send|submit|arrow_\w+)?\s*(Send|Submit|Start generating)/i }).first();
+        const button = page.getByRole('button', { name: /开始生成|发送|傳送|提交|^\s*(send|submit|arrow_\w+)?\s*(Send|Submit|Start generat)/i }).first();
         if (await shown(button)) await button.click(); else await box.press('Enter');
+        // Now and then the page swallows the click; words still in the box were not sent.
+        for (let i = 0; i < 3; i += 1) {
+          await rest(page, 2500);
+          const left = await box.innerText({ timeout: 1000 }).catch(() => '');
+          if (!left.trim().startsWith(text.slice(0, 12))) break;
+          await box.press('Enter').catch(() => {});
+        }
       };
       await send(prompt);
       result.submittedAt = new Date().toISOString();
       let last = prompt;
       let lastAt = Date.now();
-      let approved = 0; let retried = 0; let nudged = 0; let answered = 0; let round = 0; let made = null;
+      let approved = 0; let retried = 0; let nudged = 0; let answered = 0; let round = 0; let made = null; let failedAt = 0; let looked = false;
       await rest(page, 2500);
       result.chatUrl = page.url();
       const waited = () => (Date.now() - lastAt) / pace;
@@ -282,8 +289,16 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
             result.approvals.push({ at: new Date().toISOString(), points });
           } else if (!approved && waited() > 30_000) throw fault('NO_PRICE', 'asked to approve without a price, so nothing was approved', { agentText: chatNow.tail });
         }
-        if (chatNow.failed) throw fault('GEN_FAILED', 'Flow could not make this clip', { agentText: chatNow.tail });
-        if (!yes && chatNow.broken) {
+        if (!chatNow.failed) failedAt = 0;
+        else {
+          // Flow shows "Failed" for a moment and often still delivers the clip.
+          // Ordering it again at once would pay twice, so wait for it first.
+          failedAt ||= Date.now();
+          const since = (Date.now() - failedAt) / pace;
+          if (!approved || since > 45_000) throw fault('GEN_FAILED', 'Flow could not make this clip', { agentText: chatNow.tail });
+          if (since > 12_000 && !looked) { looked = true; await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {}); await rest(page, 2500); }
+        }
+        if (failedAt) { /* only look for the clip below */ } else if (!yes && chatNow.broken) {
           const again = page.getByRole('button', { name: /^\s*(refresh\s*)?(重试|重試|Retry|Try again)\s*$/i }).last();
           if (retried < 1 && await shown(again)) { await again.click().catch(() => {}); retried += 1; lastAt = Date.now(); } else if (waited() > 60_000) throw fault('NOT_STARTED', 'Flow reported a problem twice', { agentText: chatNow.tail });
         } else if (chatNow.refused && !yes) throw fault('FLOW_REJECTED', 'Flow refused this clip', { agentText: chatNow.tail });
