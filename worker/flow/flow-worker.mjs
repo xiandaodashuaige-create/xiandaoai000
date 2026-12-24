@@ -4,7 +4,7 @@
 // FLOW_RUNNER_DIR points at the local flow-runner folder, VIDEO_AGENT_ACCESS is
 // the worker's own key in this computer's environment.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { copyFile } from 'node:fs/promises';
@@ -92,6 +92,12 @@ export function system({ url, key, access, worker = 'CREAT16-FLOW-V5', fetcher =
     beat: (id, stage, progress) => call('video_agent_worker_heartbeat', { p_job_id: id, p_worker_id: worker, p_stage: stage, p_progress: progress }).catch(() => {}),
     update: (id, { status = null, progress = null, stage = null, files = null, error = null }) => call('video_agent_worker_update', { p_job_id: id, p_status: status, p_progress: progress, p_stage: stage, p_output_files: files, p_error_message: error }),
     async download(from) {
+      // Internal tests may use a freely licensed picture; nothing of ours is sent along.
+      if (from.startsWith('https://commons.wikimedia.org/wiki/Special:FilePath/')) {
+        const free = await fetcher(from, { headers: { 'User-Agent': 'lulian-internal-test/1.0' }, signal: AbortSignal.timeout(60_000) });
+        if (!free.ok) throw new Error(`download ${free.status}`);
+        return Buffer.from(await free.arrayBuffer());
+      }
       const answer = await fetcher(`${url}/storage/v1/object/video-agent-inputs/${place(from)}`, { headers, signal: AbortSignal.timeout(180_000) });
       if (!answer.ok) throw new Error(`download ${answer.status}`);
       return Buffer.from(await answer.arrayBuffer());
@@ -104,6 +110,18 @@ export function system({ url, key, access, worker = 'CREAT16-FLOW-V5', fetcher =
       return to;
     },
   };
+}
+
+/** What the shooting folder holds, for setting up another computer: names and
+ * sizes only. Folders with accounts, films or logs are named but not opened. */
+export function inventoryOf(runner) {
+  const closed = /^(state|jobs|done|failed|results?|output|logs?|profiles?|node_modules|asr-venv|\.git)$/i;
+  const list = (folder, depth) => readdirSync(folder, { withFileTypes: true }).flatMap((one) => {
+    const name = path.relative(runner, path.join(folder, one.name)).replaceAll('\\', '/').replace(/\S+@\S+/g, '<mail>');
+    if (!one.isDirectory()) return [`${name} ${Math.ceil(statSync(path.join(folder, one.name)).size / 1024)}k`];
+    return closed.test(one.name) || depth >= 3 ? [`${name}/`] : list(path.join(folder, one.name), depth + 1);
+  });
+  return list(runner, 0).slice(0, 400);
 }
 
 /** Films one order and delivers it. Returns true when Flow needs a sign-in first. */
@@ -194,6 +212,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!gh('view', 'studio5-orders')) gh('create', 'studio5-orders', '--draft', '--title', 'studio5 order times', '--notes', 'Times and points only');
     gh('upload', 'studio5-orders', file, '--clobber');
   };
+  // Asked for once, by name, in test-request.json.
+  const inventory = (tag) => {
+    const file = path.join(tests, `inventory-${tag}.json`);
+    if (existsSync(file)) return;
+    mkdirSync(tests, { recursive: true });
+    const out = (command, args) => String(spawnSync(command, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000 }).stdout ?? '').trim();
+    const python = path.join(runner, 'asr-venv', 'Scripts', 'python.exe');
+    writeFileSync(file, JSON.stringify({ computer: name, node: process.version, python: out(python, ['--version']), packages: out(python, ['-m', 'pip', 'freeze']).split(/\r?\n/), files: inventoryOf(runner) }, null, 1));
+    spawnSync('gh', ['release', 'upload', 'studio5-orders', file, '--clobber', '-R', 'xiandaodashuaige-create/lulian-ai-beauty-ads'], { windowsHide: true, timeout: 60_000 });
+  };
   const version = () => String(spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', windowsHide: true }).stdout).trim();
   const mine = version();
   log(`start ${mine.slice(0, 8)}`);
@@ -215,6 +243,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (order?.id) { await take(order); try { report(order); } catch (error) { log(`report ${error.message}`); } fresh = true; continue; }
     // Nothing ordered: an internal test asked for by Claude, inside its own limits.
     const wanted = read(path.join(HERE, 'test-request.json'));
+    if (main && /^[a-z0-9-]{1,40}$/.test(wanted?.inventory ?? '')) try { inventory(wanted.inventory); } catch (error) { log(`inventory ${error.message}`); }
     const tried = path.join(tests, 'tried.json');
     // A test is for one named computer, or for the main one; never filmed twice.
     if (/^[a-z0-9-]{1,40}$/.test(wanted?.run ?? '') && (wanted.on ? wanted.on === name : main) && !(read(tried, []).includes(wanted.run))) {

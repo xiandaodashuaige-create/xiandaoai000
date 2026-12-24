@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { makePlan, mergeRevision, planProblems, revisePlan } from '../api/_viral-plan.mjs';
 import { flowVideo, likeText, presenterText } from '../worker/flow/studio5.mjs';
 import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
-import { givenFor, itemOf, marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf, workerName } from '../worker/flow/flow-worker.mjs';
+import { givenFor, inventoryOf, itemOf, marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf, workerName } from '../worker/flow/flow-worker.mjs';
 import { startFile } from '../worker/flow/install.mjs';
 
 const { plan: approved, brief } = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
@@ -234,4 +234,13 @@ test('material of an internal test is fetched before filming; missing material i
   assert.equal(await givenFor({ given: 'peer-1' }, { list, download: async () => Buffer.from('v'), folder }), true);
   assert.equal(JSON.parse(await readFile(path.join(folder, 'files.json'), 'utf8'))[0].declared, 'reference');
   await assert.rejects(givenFor({ given: 'peer-1' }, { list, download: async () => { throw new Error('gone'); }, folder }), /given_missing/);
+});
+
+test('the list for setting up another computer has names only and opens no account folder', async () => {
+  const folder = await temp();
+  await mkdir(path.join(folder, 'state'));
+  await writeFile(path.join(folder, 'state', 'secret.json'), '{}');
+  await writeFile(path.join(folder, 'someone@mail.com.json'), 'hidden words');
+  await writeFile(path.join(folder, 'qa_voice.py'), 'x');
+  assert.deepEqual(inventoryOf(folder).sort(), ['<mail> 1k', 'qa_voice.py 1k', 'state/']);
 });
