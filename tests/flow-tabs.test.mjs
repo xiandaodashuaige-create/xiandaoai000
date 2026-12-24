@@ -13,6 +13,7 @@ const chromium = (() => {
 
 test('prices and outcomes are read in Chinese and in English', () => {
   assert.deepEqual(pricesIn('这次会消耗 24 个点数，开始吗'), [24]);
+  assert.equal(readChat('x\nMy prompt here is long\n我将使用默认视频模型 Omni 1.2 Flash 为您生成 1 段视频。', 'My prompt here is long').promised, true);
   assert.deepEqual(pricesIn('Generating this will use 24 credits. OK?'), [24]);
   assert.equal(readChat('My prompt here is long\nAudio generation failed', 'My prompt here is long').failed, true);
   // Older messages above ours must not decide the outcome of this clip.

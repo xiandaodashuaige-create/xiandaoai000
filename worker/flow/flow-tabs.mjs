@@ -48,7 +48,7 @@ export function readChat(text, sent) {
     failed: /音频生成失败|音訊生成失敗|生成失败，请尝试|生成失敗，請嘗試|无法生成此视频|無法生成此影片|无法生成这个视频|audio generation failed|generation failed|failed to generate|(?:couldn['’]t|unable to|can['’]t) generate (?:this|the) video/i.test(tail),
     refused: !started && /视频已删除|影片已刪除|已被取消|已取消|无法生成|無法生成|违反|違反|失败|失敗|不支持|額度不足|积分不足|点数不足|violat|cancell?ed|not enough credits|insufficient credits|out of credits/i.test(tail),
     broken: !started && /出了点问题，请重试|出了點問題，請重試|Something went wrong/i.test(tail),
-    promised: !started && /我会|我會|将为你|將為你|已完成|為你生成|为你生成|I['’]ll|I will|Done/.test(tail),
+    promised: !started && /我会|我會|我将|我將|将为[你您]|將為[你您]|已完成|為你生成|为你生成|I['’]ll|I will|Done/.test(tail),
     asking: !started && /[？?]\s*(\n|$)|请问|請問|prompt_suggestion/.test(tail),
     asks: pricesIn(tail),
   };
@@ -225,6 +225,8 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
     return target;
   };
 
+  const composer = (page) => page.locator('[contenteditable="true"], textarea:visible').last();
+
   /** Leaves what the pages said and looked like, without the account name. */
   const explain = async (page, media, error, folder) => {
     const buttons = await page.$$eval('button, [role="button"], a, [contenteditable="true"], textarea', (all) => all.map((one) => `${one.tagName} ${one.getAttribute('aria-label') ?? ''} | ${(one.innerText || one.getAttribute('placeholder') || '').replace(/\s+/g, ' ').slice(0, 60)}`).slice(0, 120)).catch(() => []);
@@ -250,6 +252,12 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
       result.projectUrl = projectBase(page.url()) ?? result.projectUrl;
       await check(page);
       await settle(page);
+      // Now and then the page comes up empty; nothing was ordered, so load it again.
+      for (let i = 0; !(await shown(composer(page))); i += 1) {
+        if (i === 2) throw fault('NOT_STARTED', 'the page stayed empty');
+        await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+        await composer(page).waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {});
+      }
       media = await context.newPage();
       await go(media, result.projectUrl, 5000);
       await settle(media);
@@ -327,10 +335,10 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
         else if (!yes && !approved && !priced && chatNow.asking && answered < 1 && waited() > 12_000) {
           last = '按你的理解和建议直接生成，不需要再问我，使用默认设置。';
           await send(last); answered += 1; lastAt = Date.now();
-        } else if (!yes && !approved && !priced && chatNow.promised && nudged < 1 && waited() > 60_000) {
+        } else if (!yes && !approved && !priced && chatNow.promised && nudged < 2 && waited() > 22_000) {
           last = '请现在直接开始生成，按默认设置，不需要再问我。';
           await send(last); nudged += 1; lastAt = Date.now();
-        } else if (!chatNow.started && !approved && waited() > 210_000) throw fault('NOT_STARTED', 'Flow did not start', { agentText: chatNow.tail });
+        } else if (!chatNow.started && !approved && waited() > 70_000) throw fault('NOT_STARTED', 'Flow did not start', { agentText: chatNow.tail });
         if (!approved) continue; // no charge approved, so nothing new can appear
         if (round % 3 === 0) { await media.reload({ waitUntil: 'domcontentloaded' }).catch(() => {}); await rest(media, 3500); }
         made = (await videos(media)).find((source) => !before.has(source)) ?? null;

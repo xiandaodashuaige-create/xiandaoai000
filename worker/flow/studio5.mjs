@@ -22,7 +22,7 @@ const MAX_LINE = 28;
 // not extend a clip, so its presenter changes face and clothes between lines.
 const POINTS = { original: 30, lite: 7 };
 const LITE = '【模型要求】这次请务必使用 Veo 3.1 Lite（最省点数的 Lite 模型）来生成，不要用 Fast 或 Quality。';
-const CLEAN = '画面上不要任何字幕、标题字、贴纸和平台图标，背景墙上不要任何字母、文字或招牌，屏幕留空；真实手持拍摄质感，自然光，人物自然。';
+const CLEAN = '画面上不要任何字幕、标题字、贴纸和平台图标，背景墙上不要任何字母、文字或招牌，屏幕留空；真实手持拍摄质感，自然光，人物自然，衣着完整得体（肩膀和胸口都有衣服）。';
 const ASK = '请直接生成 1 段 8 秒、9:16 竖屏视频，不要提问。';
 
 const readJson = async (file, fallback) => { try { return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')); } catch { return fallback; } };
