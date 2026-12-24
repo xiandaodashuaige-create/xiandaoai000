@@ -165,10 +165,21 @@ export async function cutOut(shot) {
   return sharp(data, { raw: { width, height, channels: 4 } }).png().toBuffer();
 }
 
-async function coverBase(shot, output) {
+export async function coverBase(shot, output) {
   const cutout = await cutOut(shot);
   // No clean cut-out: the full photo still makes a good poster.
-  if (!cutout) { await sharp(shot).resize(W, H, { fit: 'cover' }).modulate({ saturation: 1.15 }).png().toFile(output); return; }
+  if (!cutout) {
+    // The headline fills the top third, so the photo goes below it and her face
+    // stays free; the space above is the same room, out of focus.
+    const drop = Math.round(H * 0.2);
+    const photo = await sharp(shot).resize(W, H, { fit: 'cover' }).modulate({ saturation: 1.15 }).toBuffer();
+    const fade = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H - drop}"><defs><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".12" stop-color="#fff"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#f)"/></svg>`);
+    const lower = await sharp(await sharp(photo).extract({ left: 0, top: 0, width: W, height: H - drop }).toBuffer()).ensureAlpha().composite([{ input: fade, blend: 'dest-in' }]).png().toBuffer();
+    const above = await sharp(await sharp(photo).extract({ left: 0, top: 0, width: W, height: Math.round(H * 0.12) }).toBuffer()).resize(W, H, { fit: 'fill' }).blur(40).toBuffer();
+    await sharp(above).composite([{ input: lower, left: 0, top: drop }]).png().toFile(output);
+    return;
+  }
+
   const rays = Array.from({ length: 24 }, (_, index) => {
     const point = (angle) => `${540 + 2400 * Math.cos((angle * Math.PI) / 180)},${960 + 2400 * Math.sin((angle * Math.PI) / 180)}`;
     return `<polygon points="540,960 ${point(index * 15)} ${point(index * 15 + 6)}" fill="#fff" fill-opacity=".28"/>`;

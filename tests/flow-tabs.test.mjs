@@ -61,7 +61,7 @@ async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.co
     if (kind === 'project' && part === 'chat') {
       const mine = projects[id].chats[chat];
       const state = mine ? { asked: quiet ? `<p>Ready?</p><button onclick="yes()">${w.approve}</button>` : late ? `<p>${w.price(price)}</p><div id=slow></div>` : `<p>${w.price(price)}</p><button onclick="yes()">${w.approve}</button>`, started: `<p>${w.price(price)}</p><p>${w.started}</p>`, failed: '<p>Audio generation failed</p>' }[mine.state] : '';
-      return html(`<div id=log>${mine ? `<p>${mine.text}</p>${state}` : ''}</div>${upload === 'no' ? '' : `<button aria-label="Add ingredients to the prompt box" onclick="pick.click()">add</button><input type=file id=pick hidden onchange="document.body.append(Object.assign(new Image(),{src:'/thumb/x'}));if('${upload}'==='rights')document.body.append('Do you have the necessary rights to this picture?')">`}<div role=textbox contenteditable=true aria-label="${w.box}" id=box style="min-height:20px"></div><script>
+      return html(`<div id=log>${mine ? `<p>${mine.text}</p>${state}` : ''}</div>${upload === 'no' ? '' : `<button aria-label="Add ingredients to the prompt box" onclick="pick.click()">add</button><input type=file id=pick hidden onchange="document.body.append(Object.assign(new Image(),{src:'/thumb/x'}));if('${upload}'==='rights')document.body.append(Object.assign(document.createElement('div'),{innerHTML:'Do you have the necessary rights to this picture?<button onclick=this.parentNode.remove()>I agree</button>'}))">`}<div role=textbox contenteditable=true aria-label="${w.box}" id=box style="min-height:20px"></div><script>
         const post = (to, body) => fetch(to, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
         box.onkeydown = async (e) => { if (e.key !== 'Enter') return; e.preventDefault(); const { key } = await post('/send', { project: '${id}', text: box.innerText }); location.href = '/project/${id}/chat/' + key; };
         if (window.slow) setTimeout(() => { slow.innerHTML = '<div><i>check</i><div onclick="yes()">${w.approve}</div></div><div>Always approve in project</div>'; }, 1500);
@@ -150,4 +150,7 @@ test('a picture is handed to Flow; a page without a place for it, or one asking 
     assert.equal((await other.flow.shoot('clip-one of the day', other.folder(), { maxPoints: 5, images: [picture] })).error.code, code);
     assert.equal(other.stats.approvals, 0, 'nothing is paid');
   }
+  // Only the owner's earlier yes lets the program press it.
+  const agreed = await fakeFlow(t, { upload: 'rights' });
+  assert.equal((await agreed.flow.shoot('clip-one of the day', agreed.folder(), { maxPoints: 5, images: [picture], agreed: true })).status, 'DONE');
 });

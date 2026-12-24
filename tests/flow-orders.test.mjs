@@ -50,7 +50,7 @@ test('changing the cover films nothing, changing one line films that line with t
   const shots = [];
   let ready = 0;
   const tools = (request) => ({
-    ask: ask(request), lanes: 3, score: async () => 0.95, music: async () => path.join(root, 'voice.wav'),
+    ask: ask(request), lanes: 3, mayUpload: true, score: async () => 0.95, music: async () => path.join(root, 'voice.wav'),
     voice: async (_text, output) => writeFile(output, await readFile(path.join(root, 'voice.wav'))),
     ready: async () => { ready += 1; return []; },
     shoot: async (prompt, _folder, options) => {

@@ -278,7 +278,7 @@ test('scenes and cover are filmed beside the presenter, and her other lines side
   let now = 0;
   let most = 0;
   let closed = 0;
-  const own = { ...tools, lanes: 3, close: async () => { closed += 1; }, shoot: async (prompt, folder, options) => {
+  const own = { ...tools, lanes: 3, mayUpload: true, close: async () => { closed += 1; }, shoot: async (prompt, folder, options) => {
     const name = path.basename(folder);
     order.push(`+${name}`); now += 1; most = Math.max(most, now);
     await new Promise((resolve) => setTimeout(resolve, 150));

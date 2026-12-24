@@ -6,6 +6,7 @@
 // FLOW_RUNNER_DIR points at the local flow-runner folder.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { access, appendFile, copyFile, mkdir, readFile, readdir, rename, statfs, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -185,9 +186,14 @@ export function localTools(runner, { customer, market }) {
     await record();
     return null;
   });
+  let mayUpload = false;
+  try { mayUpload = JSON.parse(readFileSync(path.join(import.meta.dirname, 'consent.json'), 'utf8')).ownGeneratedPictures === true; } catch { /* no yes on file */ }
   return {
     /** How many clips may be filmed at once. */
-    get lanes() { return tabsWork ? 3 : 1; },
+    get lanes() { return tabsWork ? 4 : 1; },
+    /** The owner's own yes to Flow's question about pictures, for pictures this
+     * program made itself. A customer's photos need the customer's word instead. */
+    get mayUpload() { return tabsWork && mayUpload; },
     async close() { await tabs?.close(); tabs = null; },
     /** Everything filming needs, looked at once before a point is spent: all faults together, not one per run. */
     async ready(folder) {
@@ -250,7 +256,7 @@ export function localTools(runner, { customer, market }) {
             if (!open) { skipped.set(owner, null); continue; }
             // Every lane keeps its own project, so clips can not be mixed up.
             const project = lane ? state.lanes?.[lane] : state.projectUrl;
-            result = await open.shoot(prompt, folder, { maxPoints, ...(timeoutMs ? { timeoutMs } : {}), ...(images ? { images } : {}), chat: chatUrl, project });
+            result = await open.shoot(prompt, folder, { maxPoints, ...(timeoutMs ? { timeoutMs } : {}), ...(images ? { images, agreed: mayUpload && images.every((file) => path.basename(file) === 'host.jpg') } : {}), chat: chatUrl, project });
             if (result.projectUrl && !project) await saving(async () => {
               const now = await readJson(stateFile, {});
               if (lane) now.lanes = { ...now.lanes, [lane]: result.projectUrl }; else now.projectUrl ??= result.projectUrl;
@@ -410,7 +416,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       }
       // Anything else may have been charged already: stop instead of paying twice.
       // A cheap scene that never came is worth one more order, counted as paid.
-      if (tier === 'lite' && attempt < 3 && ['TIMEOUT', 'DELETED'].includes(code)) continue;
+      if (tier === 'lite' && attempt < (code === 'DELETED' ? 2 : 3) && ['TIMEOUT', 'DELETED'].includes(code)) continue;
       // Not started costs nothing and a new chat usually works; anything else gets three tries.
       if (code !== 'NOT_STARTED' && !(code === 'GEN_FAILED' && attempt < 3)) break;
     }
@@ -503,12 +509,14 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
     const filmAhead = async (file) => {
-      if (lite || (tools.lanes ?? 1) < 3 || lines.slice(1).every((texts) => texts.some((text) => kept.has(text)))) return;
+      // Flow asks to confirm the rights to an uploaded picture. The owner answers
+      // that once; until he has, her lines are filmed one after another.
+      if (!tools.mayUpload || lite || (tools.lanes ?? 1) < 3 || lines.slice(1).every((texts) => texts.some((text) => kept.has(text)))) return;
       const picture = at('host.jpg');
       await ffmpeg(['-ss', '0.4', '-i', file, '-frames:v', '1', '-q:v', '2', picture], output);
       plan.segments.forEach((segment, index) => {
         if (!index || lines[index].some((text) => kept.has(text))) return;
-        ahead.set(index, settled(clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: 2 + index, images: [picture] })));
+        ahead.set(index, settled(clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: 3 + index, images: [picture] })));
       });
     };
     startBeside();

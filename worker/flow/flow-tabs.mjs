@@ -238,7 +238,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
   };
 
   /** Gives Flow pictures to work from: the presenter's own look, or the shop's real place and devices. */
-  const attach = async (page, files) => {
+  const attach = async (page, files, agreed) => {
     const chips = () => page.locator('img').count().catch(() => 0);
     const before = await chips();
     const upload = page.locator('input[type="file"]').first();
@@ -257,7 +257,12 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
     // A first upload may ask about rights to the picture; that answer is the owner's to give.
     for (let i = 0; i < 20; i += 1) {
       await rest(page, 1500);
-      if (await shown(page.getByText(/have the (necessary )?rights|rights to (use|upload)|你拥有|您拥有.*权利|I agree/i).first())) throw fault('NEEDS_OWNER', 'the page asks to confirm rights for uploaded pictures');
+      if (await shown(page.getByText(/have the (necessary )?rights|rights to (use|upload)|你拥有|您拥有.*权利|I agree/i).first())) {
+        // Answered only where the owner gave his yes beforehand (consent.json).
+        const yes = page.getByRole('button', { name: /^(I agree|同意|我同意)$/i }).first();
+        if (agreed && await shown(yes)) { await yes.click({ timeout: 5000 }); continue; }
+        throw fault('NEEDS_OWNER', 'the page asks to confirm rights for uploaded pictures');
+      }
       if (await chips() > before && !await shown(page.getByText(/Uploading|正在上传|正在上傳/i).first())) return;
     }
     throw fault('NO_UPLOAD', 'the picture did not arrive');
@@ -275,7 +280,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
   };
 
   /** Makes one clip. Never throws: the outcome has the runner's own shape. */
-  async function shoot(prompt, folder, { project = null, chat = null, images = [], maxPoints, timeoutMs = 12 * 60_000 }) {
+  async function shoot(prompt, folder, { project = null, chat = null, images = [], agreed = false, maxPoints, timeoutMs = 12 * 60_000 }) {
     const from = Date.now();
     const result = { status: 'RUNNING', approvals: [], startedAt: new Date().toISOString() };
     const page = await context.newPage();
@@ -316,7 +321,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
           await box.press('Enter').catch(() => {});
         }
       };
-      if (images.length) await attach(page, images);
+      if (images.length) await attach(page, images, agreed);
       await send(prompt);
       result.submittedAt = new Date().toISOString();
       let last = prompt;
