@@ -34,7 +34,7 @@ const words = {
   zh: { create: '新建项目', box: '您希望创作什么？', price: (n) => `这次会消耗 ${n} 个点数，开始生成吗？`, approve: '批准', started: '已开始生成视频', more: '更多选项', save: '下载', account: 'Google 账号：X (' },
   en: { create: 'New project', box: 'What do you want to create?', price: (n) => `This will use ${n} credits. Start generating?`, approve: 'Approve', started: 'Your video has started', more: 'More options', save: 'Download', account: 'Google Account: X (' },
 };
-async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.com', quiet = false, fails = false, member = true } = {}) {
+async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.com', quiet = false, fails = false, member = true, late = false } = {}) {
   let entered = false;
   const browser = await chromium.launch(existsSync('/opt/pw-browsers/chromium') ? { executablePath: '/opt/pw-browsers/chromium-1243/chrome-linux64/chrome' } : {});
   t.after(() => browser.close());
@@ -59,10 +59,11 @@ async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.co
     }
     if (kind === 'project' && part === 'chat') {
       const mine = projects[id].chats[chat];
-      const state = mine ? { asked: quiet ? `<p>Ready?</p><button onclick="yes()">${w.approve}</button>` : `<p>${w.price(price)}</p><button onclick="yes()">${w.approve}</button>`, started: `<p>${w.price(price)}</p><p>${w.started}</p>`, failed: '<p>Audio generation failed</p>' }[mine.state] : '';
+      const state = mine ? { asked: quiet ? `<p>Ready?</p><button onclick="yes()">${w.approve}</button>` : late ? `<p>${w.price(price)}</p><div id=slow></div>` : `<p>${w.price(price)}</p><button onclick="yes()">${w.approve}</button>`, started: `<p>${w.price(price)}</p><p>${w.started}</p>`, failed: '<p>Audio generation failed</p>' }[mine.state] : '';
       return html(`<div id=log>${mine ? `<p>${mine.text}</p>${state}` : ''}</div><div role=textbox contenteditable=true aria-label="${w.box}" id=box style="min-height:20px"></div><script>
         const post = (to, body) => fetch(to, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
         box.onkeydown = async (e) => { if (e.key !== 'Enter') return; e.preventDefault(); const { key } = await post('/send', { project: '${id}', text: box.innerText }); location.href = '/project/${id}/chat/' + key; };
+        if (window.slow) setTimeout(() => { slow.innerHTML = '<div><i>check</i><div onclick="yes()">${w.approve}</div></div><div>Always approve in project</div>'; }, 1500);
         const yes = async () => { await post('/approve', { project: '${id}', key: '${chat}' }); location.reload(); };
       </script>`);
     }
@@ -112,4 +113,11 @@ test('too dear, no price, a failed clip and a wrong account all stop without pay
   await assert.rejects(outside.flow.verify(), { code: 'NOT_LOGGED_IN' });
   const other = await fakeFlow(t, { email: 'someone@gmail.com' });
   await assert.rejects(other.flow.verify(), { code: 'WRONG_ACCOUNT' });
+});
+test('an approve button that comes late and is not a real button is still found, without a second message', only, async (t) => {
+  const { flow, folder, stats, projects } = await fakeFlow(t, { late: true });
+  const made = await flow.shoot('clip-one of the day', folder(), { maxPoints: 5 });
+  assert.equal(made.status, 'DONE', JSON.stringify(made.error));
+  assert.equal(stats.approvals, 1);
+  assert.equal(Object.keys(Object.values(projects)[0].chats).length, 1);
 });

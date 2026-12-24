@@ -247,12 +247,19 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
         let yes = null; let where = page;
         for (const at of [page, media]) {
           const button = at.locator('button, [role="button"], [role="menuitem"], [role="option"]').filter({ hasText: /^\s*(check\s*)?(批准|核准|Approve|Confirm)\s*$/i }).last();
-          if (await shown(button)) { yes = button; where = at; break; }
+          // Not always a real button on the page; the words are the same.
+          const words = at.getByText(/^\s*(批准|核准|Approve)\s*$/i).last();
+          const found = await shown(button) ? button : await shown(words) ? words : null;
+          if (found) { yes = found; where = at; break; }
         }
         const text = await bodyOf(page);
         const chatNow = readChat(text, last);
+        // The price is written a moment before its button appears: wait for the
+        // button. A remark typed now would only sit in the box and block it.
+        const priced = readChat(text, prompt).asks.length > approved;
         if (yes) {
-          const asks = where === page ? chatNow.asks : pricesIn((await bodyOf(where)).slice(-800));
+          // Counted from the order itself: a remark sent since then must not hide the price.
+          const asks = where === page ? readChat(text, prompt).asks : pricesIn((await bodyOf(where)).slice(-800));
           if (asks.length > approved) {
             const points = asks.at(-1);
             if (points > maxPoints) throw fault('OVER_BUDGET', `asks ${points} points, limit ${maxPoints}`);
@@ -267,10 +274,11 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
           const again = page.getByRole('button', { name: /^\s*(refresh\s*)?(重试|重試|Retry|Try again)\s*$/i }).last();
           if (retried < 1 && await shown(again)) { await again.click().catch(() => {}); retried += 1; lastAt = Date.now(); } else if (waited() > 60_000) throw fault('NOT_STARTED', 'Flow reported a problem twice', { agentText: chatNow.tail });
         } else if (chatNow.refused && !yes) throw fault('FLOW_REJECTED', 'Flow refused this clip', { agentText: chatNow.tail });
-        else if (!yes && !approved && chatNow.asking && answered < 1 && waited() > 12_000) {
+        else if (priced && !yes && waited() > 45_000) throw fault('NOT_STARTED', 'asked for approval but showed no button', { agentText: chatNow.tail });
+        else if (!yes && !approved && !priced && chatNow.asking && answered < 1 && waited() > 12_000) {
           last = '按你的理解和建议直接生成，不需要再问我，使用默认设置。';
           await send(last); answered += 1; lastAt = Date.now();
-        } else if (!yes && !approved && chatNow.promised && nudged < 1 && waited() > 60_000) {
+        } else if (!yes && !approved && !priced && chatNow.promised && nudged < 1 && waited() > 60_000) {
           last = '请现在直接开始生成，按默认设置，不需要再问我。';
           await send(last); nudged += 1; lastAt = Date.now();
         } else if (!chatNow.started && !approved && waited() > 210_000) throw fault('NOT_STARTED', 'Flow did not start', { agentText: chatNow.tail });
