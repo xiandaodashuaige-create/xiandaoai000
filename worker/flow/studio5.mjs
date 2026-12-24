@@ -557,7 +557,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     };
     startBeside();
     // A customer who already has a presenter: her picture exists, so nothing waits for line 1.
-    const known = before ? (sameHost && lines.filter((texts) => !texts.some((text) => kept.has(text))).length > 1 ? path.join(job.previous, 'host.jpg') : null) : job.host?.presenter === plan.presenter ? job.host.picture : null;
+    const known = before ? (sameHost && lines.some((texts) => !texts.some((text) => kept.has(text))) ? path.join(job.previous, 'host.jpg') : null) : job.host?.presenter === plan.presenter ? job.host.picture : null;
     let pictured = false;
     if (known && tools.mayUpload && await exists(known)) { await copyFile(known, at('host.jpg')); await filmAhead(null, 0); pictured = ahead.size > 0; }
     for (let index = 0; index < plan.segments.length; index += 1) {

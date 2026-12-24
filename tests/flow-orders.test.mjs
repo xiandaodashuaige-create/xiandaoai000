@@ -7,7 +7,7 @@ import test from 'node:test';
 import ffmpegPath from 'ffmpeg-static';
 import { spawnSync } from 'node:child_process';
 import { makePlan, mergeRevision, planProblems, revisePlan } from '../api/_viral-plan.mjs';
-import { extendText, flowVideo, presenterText } from '../worker/flow/studio5.mjs';
+import { flowVideo, likeText, presenterText } from '../worker/flow/studio5.mjs';
 import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
 import { itemOf, marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf } from '../worker/flow/flow-worker.mjs';
 import { startFile } from '../worker/flow/install.mjs';
@@ -83,8 +83,8 @@ test('changing the cover films nothing, changing one line films that line with t
   const v3 = await flowVideo({ ...base, previous: path.join(root, 'v2'), revision: '第二句太硬' }, path.join(root, 'v3'), tools('line'), quiet);
   assert.equal(v3.status, 'DONE', v3.error);
   assert.equal(shots.length, filmed + 1, 'only the changed line');
-  assert.equal(shots.at(-1).prompt, extendText({ ...approved.segments[1], line: newLine }, approved));
-  assert.equal(shots.at(-1).chatUrl, 'chat-of-host');
+  assert.equal(shots.at(-1).prompt, likeText(approved, { ...approved.segments[1], line: newLine }));
+  assert.ok(shots.at(-1).images[0].endsWith('host.jpg') && !shots.at(-1).chatUrl, 'the same person, from her picture');
   assert.equal(v3.totalPoints, 5);
   assert.deepEqual(v3.lasting, ['不要太浓的妆']);
 
