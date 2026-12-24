@@ -22,7 +22,7 @@ const MAX_LINE = 28;
 // not extend a clip, so its presenter changes face and clothes between lines.
 const POINTS = { original: 30, lite: 7 };
 const LITE = '【模型要求】这次请务必使用 Veo 3.1 Lite（最省点数的 Lite 模型）来生成，不要用 Fast 或 Quality。';
-const CLEAN = '画面上不要任何字幕、标题字、贴纸和平台图标，背景墙上不要任何字母、文字或招牌，屏幕留空；真实手持拍摄质感，自然光，人物自然，衣着完整得体（肩膀和胸口都有衣服）。';
+const CLEAN = '画面上不要任何字幕、标题字、贴纸和平台图标，背景墙上不要任何字母、文字或招牌，屏幕留空；真实手持拍摄质感，自然光，人物自然。';
 const ASK = '请直接生成 1 段 8 秒、9:16 竖屏视频，不要提问。';
 
 const readJson = async (file, fallback) => { try { return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')); } catch { return fallback; } };
@@ -52,7 +52,7 @@ export const extendText = (segment) => [
   `把刚才这段视频向后延长 8 秒，直接生成，不要提问。同一个人、同样的脸、发型、衣服和领夹麦，继续对着镜头说话，语速快、有激情。状态：${segment.mood}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
 // Flow keeps failing on scenes that name a messaging platform.
-export const sceneText = (plan, scene) => [LITE, `${ASK}只要画面和现场环境声，不要任何人说话、不要旁白、不要音乐。`, `场景：${scene.replace(/whats\s*app/gi, '聊天软件')}。画面里的人都是：${plan.people}${looks(plan.people)}。`, CLEAN].join('\n');
+export const sceneText = (plan, scene) => [LITE, `${ASK}只要画面和现场环境声，不要任何人说话、不要旁白、不要音乐。`, `场景：${scene.replace(/whats\s*app/gi, '聊天软件')}。画面里的人都是：${plan.people}${looks(plan.people)}，穿长袖上班服或工作服。`, CLEAN].join('\n');
 export const coverText = (plan) => [LITE, `${ASK}人物：${plan.presenter}${looks(plan.presenter)}。半身居中，背景是完全均匀的纯绿色幕布。全程保持一个夸张的惊喜表情：张嘴、睁大眼、一只手指向上方。不说话。`, CLEAN, '不要音乐。'].join('\n');
 
 const RATE = 16000;
@@ -358,7 +358,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     if (done?.prompt === prompt && await exists(done.file)) { used.add(done.hash); manifest.steps.push({ name, reused: true, points: done.points }); return done; }
     let code;
     let why = '';
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
       if (manifest.steps.reduce((sum, step) => sum + step.points, 0) + pending + POINTS[tier] > (Number(job.maxPoints) || 200)) throw new Error('flow_points_limit');
       // Clips being filmed side by side have not reported their price yet.
       pending += POINTS[tier];
@@ -383,7 +383,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       // Anything else may have been charged already: stop instead of paying twice.
       // A cheap scene that never came is worth one more order, counted as paid.
       if (tier === 'lite' && attempt < 3 && ['TIMEOUT', 'DELETED'].includes(code)) continue;
-      if (!['GEN_FAILED', 'NOT_STARTED'].includes(code)) break;
+      // Not started costs nothing and a new chat usually works; anything else gets three tries.
+      if (code !== 'NOT_STARTED' && !(code === 'GEN_FAILED' && attempt < 3)) break;
     }
     throw new Error(`flow_clip_failed:${name}:${code}${why ? `:${why}` : ''}`);
   };

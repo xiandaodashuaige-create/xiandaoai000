@@ -207,9 +207,17 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
     }
     const waiting = byFolder ? null : page.waitForEvent('download', { timeout: 45_000 }).catch(() => null);
     await tile.locator('button[aria-label="更多选项"], button[aria-label="更多選項"], button[aria-label^="More" i]').first().click({ timeout: 6000 });
-    await page.getByRole('menuitem', { name: /^\s*(download\s*)?(下载|下載|Download)/i }).first().hover({ timeout: 6000 });
-    await rest(page, 1200);
-    await page.locator('[role="menuitem"]').filter({ hasText: /720p/ }).filter({ hasNotText: /下载|下載|Download/i }).last().click({ timeout: 6000, force: true });
+    // The menu still moves while it opens, so a pointer sent at once can land on
+    // the entry next to it: let it settle, then make sure the sizes are showing.
+    const entry = page.getByRole('menuitem', { name: /^\s*(download\s*)?(下载|下載|Download)/i }).first();
+    const size = page.locator('[role="menuitem"]').filter({ hasText: /720p/ }).filter({ hasNotText: /下载|下載|Download/i }).last();
+    await entry.waitFor({ state: 'visible', timeout: 6000 });
+    await rest(page, 600);
+    for (const open of [() => entry.hover({ timeout: 4000 }), async () => { await page.mouse.move(2, 2); await entry.hover({ timeout: 4000 }); }, () => entry.click({ timeout: 4000 }), () => page.keyboard.press('ArrowRight')]) {
+      await open().catch(() => {});
+      if (await size.waitFor({ state: 'visible', timeout: 1500 }).then(() => true, () => false)) break;
+    }
+    await size.click({ timeout: 4000, force: true });
     for (let i = 0; byFolder && i < 45; i += 1) {
       await sleep(1000);
       const name = readdirSync(folder).find((one) => !had.has(one) && !/\.(crdownload|tmp|png|txt|json)$/.test(one));
@@ -329,7 +337,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
         }
         if (failedAt) { /* only look for the clip below */ } else if (!yes && chatNow.broken) {
           const again = page.getByRole('button', { name: /^\s*(refresh\s*)?(重试|重試|Retry|Try again)\s*$/i }).last();
-          if (retried < 3 && await shown(again)) { await rest(page, 4000 * retried); await again.click().catch(() => {}); retried += 1; lastAt = Date.now(); await rest(page, 3000); } else if (waited() > 25_000) throw fault('NOT_STARTED', 'Flow reported a problem twice', { agentText: chatNow.tail });
+          if (retried < 1 && await shown(again)) { await again.click().catch(() => {}); retried += 1; lastAt = Date.now(); await rest(page, 3000); } else if (waited() > 6_000) throw fault('NOT_STARTED', 'Flow reported a problem twice', { agentText: chatNow.tail });
         } else if (chatNow.refused && !yes) throw fault('FLOW_REJECTED', 'Flow refused this clip', { agentText: chatNow.tail });
         else if (priced && !yes && waited() > 45_000) throw fault('NOT_STARTED', 'asked for approval but showed no button', { agentText: chatNow.tail });
         else if (!yes && !approved && !priced && chatNow.asking && answered < 1 && waited() > 12_000) {
