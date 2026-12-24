@@ -203,9 +203,21 @@ export function localTools(runner, { customer, market }) {
     async voice(text, output) {
       const config = await readJson(path.join(runner, 'config.json'), {});
       const sample = config.voiceRef || process.env.FLOW_VOICE_SAMPLE;
-      if (!sample) throw new Error('flow_voice_sample_not_configured');
-      const { code, stderr } = await command(process.execPath, [path.join(runner, 'tts-clone.mjs'), 'zh', sample, output], { input: text, timeoutMs: 400_000 });
-      if (code !== 0 || !(await exists(output))) throw new Error(`flow_voiceover_failed:${stderr.slice(-200)}`);
+      // The voice service on this computer sleeps at times. One closing line is
+      // not worth waiting minutes for: a ready-made voice takes over.
+      let why = 'no sample';
+      if (sample) {
+        const { code, stderr } = await command(process.execPath, [path.join(runner, 'tts-clone.mjs'), 'zh', sample, output], { input: text, timeoutMs: 100_000 });
+        if (code === 0 && await exists(output)) return 'clone';
+        why = stderr.slice(-120) || 'no answer in time';
+      }
+      const { synthesizeVoiceover } = await import('../../api/_cloud-tts.mjs');
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        const spare = await synthesizeVoiceover({ text, voice: 'zh-CN-XiaoxiaoNeural', rate: '+6%', outputPath: output, timeoutMs: 30_000 });
+        if (spare.ok) return 'spare';
+        why += ` / ${spare.reason}`;
+      }
+      throw new Error(`flow_voiceover_failed:${why}`);
     },
     async music() {
       const folder = path.join(runner, 'assets', 'bgm');
@@ -301,7 +313,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       if (!(await exists(kept))) {
         log('开始 配音');
         await mkdir(path.dirname(kept), { recursive: true });
-        await timed('voice', () => tools.voice(plan.cta.spoken, `${kept}.part.wav`));
+        if (await timed('voice', () => tools.voice(plan.cta.spoken, `${kept}.part.wav`)) === 'spare') manifest.notes.push('本机配音没反应，结尾一句用了备用声音');
         await rename(`${kept}.part.wav`, kept);
       }
       await copyFile(kept, ctaFile);
