@@ -217,7 +217,7 @@ export function localTools(runner, { customer, market }) {
       }
       throw new Error(`flow_plan_writer_failed:${(last.stderr || last.stdout).slice(-200)}`);
     },
-    async shoot(prompt, folder, { maxPoints, chatUrl, owner: chatOwner, lane = 0 } = {}) {
+    async shoot(prompt, folder, { maxPoints, timeoutMs, chatUrl, owner: chatOwner, lane = 0 } = {}) {
       if (!accounts.length) accounts.push(...list((await readJson(path.join(runner, 'config.json'), {})).flowEmail));
       if (!accounts.length) throw new Error('flow_account_not_configured');
       const file = path.join(folder, 'prompt.txt');
@@ -246,7 +246,7 @@ export function localTools(runner, { customer, market }) {
             if (!open) { skipped.set(owner, null); continue; }
             // Every lane keeps its own project, so clips can not be mixed up.
             const project = lane ? state.lanes?.[lane] : state.projectUrl;
-            result = await open.shoot(prompt, folder, { maxPoints, chat: chatUrl, project });
+            result = await open.shoot(prompt, folder, { maxPoints, ...(timeoutMs ? { timeoutMs } : {}), chat: chatUrl, project });
             if (result.projectUrl && !project) await saving(async () => {
               const now = await readJson(stateFile, {});
               if (lane) now.lanes = { ...now.lanes, [lane]: result.projectUrl }; else now.projectUrl ??= result.projectUrl;
@@ -363,7 +363,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       // Clips being filmed side by side have not reported their price yet.
       pending += POINTS[tier];
       let result;
-      try { result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl, owner, lane })); } finally { pending -= POINTS[tier]; }
+      try { result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], timeoutMs: (tier === 'lite' ? 4 : 7) * 60_000, chatUrl, owner, lane })); } finally { pending -= POINTS[tier]; }
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
       why = code ? String(result.error?.message ?? '').slice(0, 160) : '';
@@ -381,6 +381,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         return shot;
       }
       // Anything else may have been charged already: stop instead of paying twice.
+      // A cheap scene that never came is worth one more order, counted as paid.
+      if (tier === 'lite' && attempt < 3 && ['TIMEOUT', 'DELETED'].includes(code)) continue;
       if (!['GEN_FAILED', 'NOT_STARTED'].includes(code)) break;
     }
     throw new Error(`flow_clip_failed:${name}:${code}${why ? `:${why}` : ''}`);
@@ -432,7 +434,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     if (faults.length) throw new Error(faults.join(' + '));
 
     // Scenes and cover do not need the presenter, so they are filmed beside her.
-    const extras = [...Object.entries(plan.broll).map(([id, scene], index) => ({ id, name: `B${index + 1}`, prompt: sceneText(plan, scene) })), { name: 'C1', prompt: coverText(plan) }];
+    const extras = [{ name: 'C1', prompt: coverText(plan) }, ...Object.entries(plan.broll).map(([id, scene], index) => ({ id, name: `B${index + 1}`, prompt: sceneText(plan, scene) }))];
     const filmed = {};
     const filmExtras = async (lane) => {
       for (let next = extras.shift(); next; next = extras.shift()) {

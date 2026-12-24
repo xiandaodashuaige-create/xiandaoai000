@@ -25,7 +25,7 @@ async function approveByWords(page) {
     const all = [];
     const walk = (root) => { for (const one of root.querySelectorAll('*')) { all.push(one); if (one.shadowRoot) walk(one.shadowRoot); } };
     walk(document);
-    const reads = (one) => /^(check\s*)?(批准|核准|Approve)$/i.test((one.innerText || '').trim()) && one.getClientRects().length > 0;
+    const reads = (one) => /^(check\s*)?(批准|核准|Approve)$/i.test((one.innerText || '').trim()) && one.getClientRects().length > 0 && !one.closest('[aria-disabled="true"]');
     return all.filter(reads).filter((one) => ![...one.children].some(reads)).at(-1) ?? null;
   }).catch(() => null);
   return found?.asElement() ?? null;
@@ -43,6 +43,8 @@ export function readChat(text, sent) {
   const started = /已开始|開始生成|开始生成视频|正在开始|已經開始|已開始|排队|排隊|play_circle|has started|have started|is generating|is being generated|queued/i.test(tail);
   return {
     tail, started,
+    // Taken away by Flow after it was ordered; nothing will come any more.
+    deleted: /视频已删除|影片已刪除|video has been deleted/i.test(tail),
     failed: /音频生成失败|音訊生成失敗|生成失败，请尝试|生成失敗，請嘗試|无法生成此视频|無法生成此影片|无法生成这个视频|audio generation failed|generation failed|failed to generate|(?:couldn['’]t|unable to|can['’]t) generate (?:this|the) video/i.test(tail),
     refused: !started && /视频已删除|影片已刪除|已被取消|已取消|无法生成|無法生成|违反|違反|失败|失敗|不支持|額度不足|积分不足|点数不足|violat|cancell?ed|not enough credits|insufficient credits|out of credits/i.test(tail),
     broken: !started && /出了点问题，请重试|出了點問題，請重試|Something went wrong/i.test(tail),
@@ -155,7 +157,8 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
 
   // The newest video of this tab's own project, so tabs never mix up clips.
   const save = (page, folder) => alone(async () => {
-    for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const whys = [];
+    for (let attempt = 1; attempt <= 6; attempt += 1) {
       try {
         await settle(page);
         const tile = newest(page);
@@ -170,7 +173,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
           await cdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: folder, eventsEnabled: true }).catch(() => {});
         }
         const waiting = byFolder ? null : page.waitForEvent('download', { timeout: 45_000 }).catch(() => null);
-        if (attempt !== 3) {
+        if (attempt % 3) {
           await tile.locator('button[aria-label="更多选项"], button[aria-label="更多選項"], button[aria-label^="More" i]').first().click({ timeout: 10_000 });
           await page.getByRole('menuitem', { name: /^\s*(download\s*)?(下载|下載|Download)/i }).first().hover({ timeout: 10_000 });
           await rest(page, 1200);
@@ -198,13 +201,13 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
           await download.saveAs(file);
           if (statSync(file).size > 0) return file;
         }
-      } catch (error) { log(`下载第 ${attempt} 次没成功：${String(error.message).split('\n')[0]}`); }
+      } catch (error) { whys.push(String(error.message).split('\n')[0].slice(0, 70)); log(`下载第 ${attempt} 次没成功：${String(error.message).split('\n')[0]}`); }
       await page.keyboard.press('Escape').catch(() => {});
       await rest(page, 4000);
       await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
       await rest(page, 5000);
     }
-    throw fault('DOWNLOAD_FAIL', 'the clip is made but could not be downloaded');
+    throw fault('DOWNLOAD_FAIL', `the clip is made but could not be downloaded: ${whys.slice(-3).join(' / ')}`);
   });
 
   /** Leaves what the pages said and looked like, without the account name. */
@@ -267,7 +270,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
         // The price question sometimes appears only on the project page.
         let yes = null; let where = page;
         for (const at of [page, media]) {
-          const button = at.locator('button, [role="button"], [role="menuitem"], [role="option"]').filter({ hasText: /^\s*(check\s*)?(批准|核准|Approve|Confirm)\s*$/i }).last();
+          const button = at.locator('button, [role="button"], [role="menuitem"], [role="option"], [role="radio"]').and(at.locator(':not([aria-disabled="true"])')).filter({ hasText: /^\s*(check\s*)?(批准|核准|Approve|Confirm)\s*$/i }).last();
           // Not always a real button on the page; the words are the same.
           const found = await shown(button) ? button : await approveByWords(at);
           if (found) { yes = found; where = at; break; }
@@ -289,7 +292,10 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
             result.approvals.push({ at: new Date().toISOString(), points });
           } else if (!approved && waited() > 30_000) throw fault('NO_PRICE', 'asked to approve without a price, so nothing was approved', { agentText: chatNow.tail });
         }
-        if (!chatNow.failed) failedAt = 0;
+        if (approved && chatNow.deleted) {
+          failedAt ||= Date.now();
+          if ((Date.now() - failedAt) / pace > 20_000) throw fault('DELETED', 'Flow took the clip away', { agentText: chatNow.tail });
+        } else if (!chatNow.failed) failedAt = 0;
         else {
           // Flow shows "Failed" for a moment and often still delivers the clip.
           // Ordering it again at once would pay twice, so wait for it first.
@@ -300,7 +306,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
         }
         if (failedAt) { /* only look for the clip below */ } else if (!yes && chatNow.broken) {
           const again = page.getByRole('button', { name: /^\s*(refresh\s*)?(重试|重試|Retry|Try again)\s*$/i }).last();
-          if (retried < 1 && await shown(again)) { await again.click().catch(() => {}); retried += 1; lastAt = Date.now(); } else if (waited() > 60_000) throw fault('NOT_STARTED', 'Flow reported a problem twice', { agentText: chatNow.tail });
+          if (retried < 3 && await shown(again)) { await rest(page, 4000 * retried); await again.click().catch(() => {}); retried += 1; lastAt = Date.now(); await rest(page, 3000); } else if (waited() > 25_000) throw fault('NOT_STARTED', 'Flow reported a problem twice', { agentText: chatNow.tail });
         } else if (chatNow.refused && !yes) throw fault('FLOW_REJECTED', 'Flow refused this clip', { agentText: chatNow.tail });
         else if (priced && !yes && waited() > 45_000) throw fault('NOT_STARTED', 'asked for approval but showed no button', { agentText: chatNow.tail });
         else if (!yes && !approved && !priced && chatNow.asking && answered < 1 && waited() > 12_000) {
@@ -316,6 +322,8 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
       }
       result.generatedAt = new Date().toISOString();
       if (/\/chat\//.test(page.url())) result.chatUrl = page.url();
+      // A continued clip shows its picture early; the chat counts until it is done.
+      for (let i = 0; i < 60 && /(^|\n)\s*\d{1,3}\s*%\s*(\n|$)/.test(readChat(await bodyOf(page), prompt).tail); i += 1) await rest(page, 3000);
       for (let i = 0; i < 24 && /\d+\s*%/.test(await newest(media).innerText().catch(() => '')); i += 1) await rest(media, 3000);
       await media.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
       await rest(media, 4000);
