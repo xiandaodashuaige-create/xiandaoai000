@@ -32,8 +32,9 @@ async function setup(overrides = {}) {
   const shots = [];
   const copy = async () => {
     // Real clips are never byte-identical; a trailing note makes each one unique.
-    const file = path.join(root, `shot-${shots.length}.mp4`);
-    await writeFile(file, Buffer.concat([await readFile(talk), Buffer.from(`\0\0\0\x0cfree${String(shots.length).padStart(4, '0')}`, 'latin1')]));
+    const id = shots.length;
+    const file = path.join(root, `shot-${id}.mp4`);
+    await writeFile(file, Buffer.concat([await readFile(talk), Buffer.from(`\0\0\0\x0cfree${String(id).padStart(4, '0')}`, 'latin1')]));
     return file;
   };
   const tools = {
