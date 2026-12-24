@@ -389,6 +389,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       // Clips being filmed side by side have not reported their price yet.
       pending += POINTS[tier];
       let result;
+      const since = () => Math.round((Date.now() - Date.parse(manifest.startedAt)) / 1000);
+      const from = since();
       try { result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], timeoutMs: (tier === 'lite' ? 4 : 7) * 60_000, chatUrl, owner, lane, ...(images ? { images } : {}) })); } finally { pending -= POINTS[tier]; }
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
@@ -399,7 +401,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       if (!code && used.has(hash)) code = 'OLD_VIDEO';
       // Flow returns the points of a failed generation.
       const points = code === 'GEN_FAILED' ? 0 : (result.approvals ?? []).reduce((sum, item) => sum + (item.points ?? 0), 0);
-      manifest.steps.push({ name, attempt, status: code ?? 'DONE', points, ...(code ? { why: String(result.error?.message ?? '').slice(0, 200) } : {}) });
+      manifest.steps.push({ name, attempt, status: code ?? 'DONE', points, from, to: since(), ...(code ? { why: String(result.error?.message ?? '').slice(0, 200) } : {}) });
       if (!code) {
         used.add(hash);
         const shot = { prompt, file: result.file, points, hash, chatUrl: result.chatUrl ?? null, owner: result.owner ?? null };

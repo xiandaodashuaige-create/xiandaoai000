@@ -108,12 +108,20 @@ export async function serve(order, { api, results, memories, film, log = () => {
   }
   await api.beat(order.id, '拍好了，正在回传', 95);
   const to = await api.upload(order.id, manifest.deliverable);
-  await api.update(order.id, { status: 'completed', progress: 100, stage: ['已完成，可查看成片', manifest.understood, manifest.qaNote].filter(Boolean).join('。'),
+  await api.update(order.id, { status: 'completed', progress: 100, stage: ['已完成，可查看成片', manifest.understood, manifest.qaNote].filter(Boolean).map((part) => String(part).replace(/[。.\s]+$/, '')).join('。') + '。',
     files: [{ name: 'flow-video.mp4', path: to, type: 'video/mp4', usage: manifest.usage, tier: null }] });
   writeFileSync(path.join(folder, 'DELIVERED'), new Date().toISOString());
   await memory.remember({ job: order.id, folder, plan: read(path.join(folder, 'plan.json')), points: manifest.totalPoints, lasting: manifest.lasting, request: order.revision_prompt });
   log(`delivered ${order.id} points=${manifest.totalPoints}`);
   return false;
+}
+
+/** Where the minutes of an order went: names of steps, times and points, and
+ * nothing the customer wrote. */
+export function timesOf(order, manifest) {
+  return { order: order.id, version: order.version_number ?? 1, ordered: order.created_at ?? null, startedAt: manifest?.startedAt, finishedAt: manifest?.finishedAt, status: manifest?.status ?? null, seconds: manifest?.seconds, points: manifest?.totalPoints, voiceScores: manifest?.voiceScores, timing: manifest?.timing,
+    steps: (manifest?.steps ?? []).map(({ name, attempt, status, points, why, from, to }) => ({ name, attempt, status, points, from, to, why: why ? String(why).replace(/\S+@\S+/g, '<mail>').slice(0, 160) : undefined })),
+    sideBySide: (manifest?.notes ?? []).filter((note) => note.includes('同时拍')).map((note) => String(note).slice(0, 200)) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -147,6 +155,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       writeFileSync(path.join(results, String(order.id), 'FAILED'), String(error.message));
     }
   };
+  const report = (order) => {
+    const folder = path.join(results, String(order.id));
+    const file = path.join(folder, `times-${String(order.id).slice(0, 8)}-v${order.version_number ?? 1}.json`);
+    writeFileSync(file, JSON.stringify(timesOf(order, read(path.join(folder, 'manifest.json'))), null, 1));
+    const gh = (...args) => spawnSync('gh', ['release', ...args, '-R', 'xiandaodashuaige-create/lulian-ai-beauty-ads'], { windowsHide: true, timeout: 60_000 }).status === 0;
+    if (!gh('view', 'studio5-orders')) gh('create', 'studio5-orders', '--draft', '--title', 'studio5 order times', '--notes', 'Times and points only');
+    gh('upload', 'studio5-orders', file, '--clobber');
+  };
   const version = () => String(spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', windowsHide: true }).stdout).trim();
   const mine = version();
   log(`start ${mine.slice(0, 8)}`);
@@ -163,7 +179,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     let order = null;
     try { order = await api.claim(); } catch (error) { log(`claim ${String(error.message).slice(0, 160)}`); }
-    if (order?.id) { await take(order); continue; }
+    if (order?.id) { await take(order); try { report(order); } catch (error) { log(`report ${error.message}`); } continue; }
     // Nothing ordered: an internal test asked for by Claude, inside its own limits.
     const wanted = read(path.join(HERE, 'test-request.json'));
     const tried = path.join(tests, 'tried.json');

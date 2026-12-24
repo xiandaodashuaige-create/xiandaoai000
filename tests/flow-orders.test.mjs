@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { makePlan, mergeRevision, revisePlan } from '../api/_viral-plan.mjs';
 import { extendText, flowVideo, presenterText } from '../worker/flow/studio5.mjs';
 import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
-import { marketOf, orderToJob, ownWords, serve, stageOf, system } from '../worker/flow/flow-worker.mjs';
+import { marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf } from '../worker/flow/flow-worker.mjs';
 import { startFile } from '../worker/flow/install.mjs';
 
 const { plan: approved, brief } = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
@@ -168,4 +168,9 @@ test('old remarks on other posters never overrule a new film order', () => {
   const canned = ownWords('产品：鹿联AI\n【分镜】\n选定开头：最近总觉得状态疲惫？来鹿联试试\n中间演示：干净舒适\n【生成方式】flow');
   assert.ok(!canned.includes('疲惫') && canned.includes('产品：鹿联AI') && canned.includes('【生成方式】flow'));
   assert.ok(ownWords('【分镜】\n选定开头：手艺好没客人？').includes('手艺好没客人'));
+});
+
+test('the time record of an order holds nothing the customer wrote', () => {
+  const text = JSON.stringify(timesOf({ id: 'a', brief: '客户的话', version_number: 2 }, { status: 'DONE', understood: '客户的话', totalPoints: 116, notes: ['A2 照定妆照同时拍没成功，改为接着拍：x', '客户的话'], steps: [{ name: 'A1', attempt: 1, status: 'DONE', points: 24, prompt: '客户的话' }] }));
+  assert.ok(!text.includes('客户的话') && text.includes('"points":116') && text.includes('同时拍'));
 });
