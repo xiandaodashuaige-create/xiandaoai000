@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = 'xiandaodashuaige-create/lulian-ai-beauty-ads';
-export const LIMITS = { points: 1000, perRun: 200, runs: 20, hours: 10 };
+export const LIMITS = { points: 6000, perRun: 200, runs: 40, hours: 14 }; // 1000 + 5000 more approved by the owner on 2026-12-24 13:13
 const read = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 
 export const spentIn = (root) => (existsSync(root) ? readdirSync(root) : [])
