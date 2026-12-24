@@ -3,7 +3,7 @@
 // each time test-request.json names a new run, and stops by itself.
 //   node worker/flow/test-loop.mjs <output folder>
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -113,6 +113,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const code = await shoot([path.join(HERE, 'studio5.mjs'), path.join(HERE, 'examples', `${next.brief}.json`), output], next.run);
     report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run);
     const files = ['manifest.json', 'plan.json', ...(code === 0 ? ['final.mp4', 'cover.jpg'] : [])].map((name) => path.join(output, name)).filter((file) => existsSync(file));
+    // What the page looked like when a clip went wrong, newest clip last.
+    const manifest = read(path.join(output, 'manifest.json'));
+    for (const step of new Set((manifest?.steps ?? []).filter((item) => item.status && item.status !== 'DONE').map((item) => item.name).slice(-2))) {
+      for (const name of ['why.txt', 'why.png', 'why-media.png']) {
+        const from = path.join(output, step, name);
+        if (!existsSync(from)) continue;
+        const to = path.join(output, `${step}-${name}`);
+        copyFileSync(from, to);
+        files.push(to);
+      }
+    }
     say('正在把结果传给 Claude');
     report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run, deliver(next.run, files));
     say(code === 0 ? `${next.run} 拍完，已传给 Claude` : `${next.run} 没拍完，已把原因传给 Claude`);

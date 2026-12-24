@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { flowTabs, pricesIn, readChat, turnstile } from '../worker/flow/flow-tabs.mjs';
+
+const chromium = (() => {
+  for (const root of [import.meta.url, '/opt/npm-tools/package.json']) { try { return createRequire(root)('playwright').chromium; } catch { /* next */ } }
+  return null;
+})();
+
+test('prices and outcomes are read in Chinese and in English', () => {
+  assert.deepEqual(pricesIn('这次会消耗 24 个点数，开始吗'), [24]);
+  assert.deepEqual(pricesIn('Generating this will use 24 credits. OK?'), [24]);
+  assert.equal(readChat('My prompt here is long\nAudio generation failed', 'My prompt here is long').failed, true);
+  // Older messages above ours must not decide the outcome of this clip.
+  assert.equal(readChat('音频生成失败\nMy prompt here is long\nYour video has started', 'My prompt here is long').failed, false);
+  assert.equal(readChat('x\nMy prompt here is long\nYour video has started', 'My prompt here is long').started, true);
+});
+test('the turnstile runs one at a time and survives a failure', async () => {
+  const turn = turnstile();
+  const seen = [];
+  const slow = turn(async () => { await new Promise((r) => setTimeout(r, 20)); seen.push(1); throw new Error('x'); });
+  const next = turn(async () => { seen.push(2); return 'ok'; });
+  await assert.rejects(slow);
+  assert.equal(await next, 'ok');
+  assert.deepEqual(seen, [1, 2]);
+});
+
+// A small stand-in for the Flow site: same page parts, words and order of steps.
+const words = {
+  zh: { create: '新建项目', box: '您希望创作什么？', price: (n) => `这次会消耗 ${n} 个点数，开始生成吗？`, approve: '批准', started: '已开始生成视频', more: '更多选项', save: '下载', account: 'Google 账号：X (' },
+  en: { create: 'New project', box: 'What do you want to create?', price: (n) => `This will use ${n} credits. Start generating?`, approve: 'Approve', started: 'Your video has started', more: 'More options', save: 'Download', account: 'Google Account: X (' },
+};
+async function fakeFlow(t, { language = 'en', price = 5, email = 'owner@gmail.com', quiet = false, fails = false } = {}) {
+  const browser = await chromium.launch(existsSync('/opt/pw-browsers/chromium') ? { executablePath: '/opt/pw-browsers/chromium-1243/chrome-linux64/chrome' } : {});
+  t.after(() => browser.close());
+  const context = await browser.newContext({ acceptDownloads: true });
+  const w = words[language];
+  const projects = {};
+  const stats = { active: 0, most: 0, approvals: 0 };
+  await context.route('https://flow.google.com/**', async (route) => {
+    const url = new URL(route.request().url());
+    const html = (body) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><meta charset=utf-8><button aria-label="${w.account}${email})">X</button>${body}` });
+    const [, kind, id, part, chat] = url.pathname.split('/');
+    if (url.pathname === '/new') { const name = `p${Object.keys(projects).length + 1}`; projects[name] = { videos: [{ src: `/thumb/${name}-old`, name: `${name}-old` }], chats: {} }; return route.fulfill({ json: { name } }); }
+    if (url.pathname === '/send') { const { project, text } = route.request().postDataJSON(); const key = `c${Object.keys(projects[project].chats).length + 1}`; projects[project].chats[key] = { text, state: 'asked' }; return route.fulfill({ json: { key } }); }
+    if (url.pathname === '/approve') {
+      const { project, key } = route.request().postDataJSON();
+      const mine = projects[project].chats[key];
+      if (mine.state !== 'asked') return route.fulfill({ json: {} });
+      mine.state = fails ? 'failed' : 'started'; stats.approvals += 1; stats.active += 1; stats.most = Math.max(stats.most, stats.active);
+      setTimeout(() => { stats.active -= 1; if (!fails) projects[project].videos.unshift({ src: `/thumb/${mine.text.slice(0, 7)}`, name: mine.text }); }, 1500);
+      return route.fulfill({ json: {} });
+    }
+    if (kind === 'project' && part === 'chat') {
+      const mine = projects[id].chats[chat];
+      const state = mine ? { asked: quiet ? `<p>Ready?</p><button onclick="yes()">${w.approve}</button>` : `<p>${w.price(price)}</p><button onclick="yes()">${w.approve}</button>`, started: `<p>${w.price(price)}</p><p>${w.started}</p>`, failed: '<p>Audio generation failed</p>' }[mine.state] : '';
+      return html(`<div id=log>${mine ? `<p>${mine.text}</p>${state}` : ''}</div><div role=textbox contenteditable=true aria-label="${w.box}" id=box style="min-height:20px"></div><script>
+        const post = (to, body) => fetch(to, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+        box.onkeydown = async (e) => { if (e.key !== 'Enter') return; e.preventDefault(); const { key } = await post('/send', { project: '${id}', text: box.innerText }); location.href = '/project/${id}/chat/' + key; };
+        const yes = async () => { await post('/approve', { project: '${id}', key: '${chat}' }); location.reload(); };
+      </script>`);
+    }
+    if (kind === 'project') return html(projects[id].videos.map((video) => `<flow-grid-tile-container style="display:block"><flow-video-tile><img src="${video.src}" width=50 height=50></flow-video-tile><button aria-label="${w.more}" onclick="this.after(this.nextElementSibling.content.cloneNode(true))">⋮</button><template><div><div role=menuitem>download ${w.save}</div><div role=menuitem onclick="const a=document.createElement('a');a.download='clip.mp4';a.href=window.URL.createObjectURL(new Blob(['${video.name}']));a.click()">720p</div></div></template></flow-grid-tile-container>`).join(''));
+    if (kind === 'thumb') return route.fulfill({ status: 404, body: '' });
+    return html(`<button>Projects</button><button onclick="fetch('/new').then(r=>r.json()).then(r=>location.href='/project/'+r.name)">${w.create}</button>`);
+  });
+  const folder = () => mkdtempSync(path.join(os.tmpdir(), 'tab-'));
+  return { stats, projects, folder, flow: flowTabs({ context, email: 'owner@gmail.com', pace: 0.05 }) };
+}
+const only = { skip: !chromium && 'no browser here', timeout: 90_000 };
+
+for (const language of ['en', 'zh']) {
+  test(`three clips are filmed at once and none is mixed up (${language})`, only, async (t) => {
+    const { flow, folder, stats } = await fakeFlow(t, { language });
+    await flow.verify();
+    const made = await Promise.all(['clip-one of the day', 'clip-two of the day', 'clip-six of the day'].map((prompt) => flow.shoot(prompt, folder(), { maxPoints: 5 })));
+    assert.deepEqual(made.map((one) => one.error), [undefined, undefined, undefined]);
+    assert.deepEqual(made.map((one) => readFileSync(one.file, 'utf8')), ['clip-one of the day', 'clip-two of the day', 'clip-six of the day']);
+    assert.ok(stats.most >= 2, `only ${stats.most} at once`);
+    assert.equal(new Set(made.map((one) => one.projectUrl)).size, 3);
+    assert.deepEqual(made[0].approvals.map((one) => one.points), [5]);
+    // The same project and conversation can go on afterwards.
+    const more = await flow.shoot('clip-ten continues', folder(), { maxPoints: 5, chat: made[0].chatUrl });
+    assert.equal(more.status, 'DONE', JSON.stringify(more.error));
+    assert.equal(readFileSync(more.file, 'utf8'), 'clip-ten continues');
+  });
+}
+test('too dear, no price, a failed clip and a wrong account all stop without paying twice', only, async (t) => {
+  const dear = await fakeFlow(t, { price: 24 });
+  const one = await dear.flow.shoot('clip-one of the day', dear.folder(), { maxPoints: 5 });
+  assert.equal(one.error.code, 'OVER_BUDGET');
+  assert.equal(dear.stats.approvals, 0);
+  const silent = await fakeFlow(t, { quiet: true });
+  const at = silent.folder();
+  const two = await silent.flow.shoot('clip-one of the day', at, { maxPoints: 5 });
+  assert.equal(two.error.code, 'NO_PRICE');
+  assert.equal(silent.stats.approvals, 0);
+  const why = readFileSync(path.join(at, 'why.txt'), 'utf8');
+  assert.match(why, /Approve/);
+  assert.doesNotMatch(why, /@gmail/);
+  const bad = await fakeFlow(t, { fails: true });
+  assert.equal((await bad.flow.shoot('clip-one of the day', bad.folder(), { maxPoints: 5 })).error.code, 'GEN_FAILED');
+  assert.equal(bad.stats.approvals, 1);
+  const other = await fakeFlow(t, { email: 'someone@gmail.com' });
+  await assert.rejects(other.flow.verify(), { code: 'WRONG_ACCOUNT' });
+});

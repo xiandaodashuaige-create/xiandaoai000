@@ -254,3 +254,26 @@ test('the ready storyboards of the test loop pass every rule', async () => {
   const example = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
   assert.deepEqual(planProblems(example.plan, example.brief, 28), []);
 });
+
+test('scenes and cover are filmed beside the presenter, whose own lines stay in order', { timeout: 240_000 }, async () => {
+  const { output, tools } = await setup();
+  const { shoot } = tools;
+  const order = [];
+  let now = 0;
+  let most = 0;
+  let closed = 0;
+  const own = { ...tools, lanes: 3, close: async () => { closed += 1; }, shoot: async (prompt, folder, options) => {
+    const name = path.basename(folder);
+    order.push(`+${name}`); now += 1; most = Math.max(most, now);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const result = await shoot(prompt, folder, options);
+    now -= 1; order.push(`-${name}`);
+    return result;
+  } };
+  const manifest = await flowVideo({ ...job, plan: plan() }, path.join(output, 'beside'), own, quiet);
+  assert.equal(manifest.status, 'DONE', manifest.error);
+  assert.equal(most, 3);
+  assert.ok(order.indexOf('+B1') < order.indexOf('-A1'), 'scenes wait for nobody');
+  assert.ok(order.indexOf('-A1') < order.indexOf('+A2') && order.indexOf('-A2') < order.indexOf('+A3'));
+  assert.equal(closed, 1);
+});

@@ -1,0 +1,268 @@
+// Films several Flow clips at once in one signed-in Chrome, one tab pair each.
+// The page handling follows flow-runner.mjs v1.2 on the shooting computer,
+// which opens and closes Chrome for every clip and films one at a time.
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const HOME = 'https://flow.google.com/';
+const fault = (code, message, more = {}) => Object.assign(new Error(message), { code, ...more });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const projectBase = (url) => url?.match(/^(https:\/\/flow\.google\.com\/project\/[^/?#]+)/)?.[1] ?? null;
+const bodyOf = (page) => page.locator('body').innerText().catch(() => '');
+const shown = (locator) => locator.isVisible().catch(() => false);
+
+/** One at a time, in order of asking; a failure does not block the next. */
+export function turnstile() {
+  let last = Promise.resolve();
+  return (work) => { const mine = last.then(work, work); last = mine.catch(() => {}); return mine; };
+}
+
+/** Prices named in a text, in the Chinese and the English page. */
+export function pricesIn(text) {
+  return [...text.matchAll(/消耗\s*(\d+)\s*个点数|(\d+)\s*(?:个点数|個點數|點數|(?:Flow |AI )?credits?\b)/gi)].map((match) => Number(match[1] ?? match[2]));
+}
+
+/** What the conversation says after our own last message. */
+export function readChat(text, sent) {
+  const from = text.lastIndexOf(sent.slice(0, 18));
+  const tail = from >= 0 ? text.slice(from) : text.slice(-1500);
+  const started = /已开始|開始生成|开始生成视频|正在开始|已經開始|已開始|排队|排隊|play_circle|has started|have started|is generating|is being generated|queued/i.test(tail);
+  return {
+    tail, started,
+    failed: /音频生成失败|音訊生成失敗|生成失败，请尝试|生成失敗，請嘗試|无法生成此视频|無法生成此影片|无法生成这个视频|audio generation failed|generation failed|failed to generate|(?:couldn['’]t|unable to|can['’]t) generate (?:this|the) video/i.test(tail),
+    refused: !started && /视频已删除|影片已刪除|已被取消|已取消|无法生成|無法生成|违反|違反|失败|失敗|不支持|額度不足|积分不足|点数不足|violat|cancell?ed|not enough credits|insufficient credits|out of credits/i.test(tail),
+    broken: !started && /出了点问题，请重试|出了點問題，請重試|Something went wrong/i.test(tail),
+    promised: !started && /我会|我會|将为你|將為你|已完成|為你生成|为你生成|I['’]ll|I will|Done/.test(tail),
+    asking: !started && /[？?]\s*(\n|$)|请问|請問|prompt_suggestion/.test(tail),
+    asks: pricesIn(tail),
+  };
+}
+
+function chromePath() {
+  const found = [process.env.FLOW_CHROME, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe')].find((file) => file && existsSync(file));
+  if (!found) throw fault('NO_CHROME', 'Chrome not found');
+  return found;
+}
+
+/** Starts the profile's Chrome off screen and connects to it. */
+export async function openChrome({ chromium, profile, port = 9444, downloads }) {
+  const child = spawn(chromePath(), [`--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble',
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
+    `--remote-debugging-port=${port}`, '--window-position=-3000,-3000', '--window-size=1440,900', 'about:blank'], { stdio: 'ignore' });
+  child.on('error', () => {});
+  let browser;
+  for (let i = 0; i < 30 && !browser; i += 1) { await sleep(700); browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(() => null); }
+  if (!browser) { child.kill(); throw fault('CDP_FAIL', 'Chrome did not answer; its profile may be open elsewhere'); }
+  const context = browser.contexts()[0];
+  mkdirSync(downloads, { recursive: true });
+  return { context, close: async () => { await Promise.race([browser.close().catch(() => {}), sleep(5000)]); child.kill(); await sleep(1500); } };
+}
+
+/** `context` is a signed-in browser context; `pace` shortens waits in tests. */
+export function flowTabs({ context, email, close = async () => {}, pace = 1, log = () => {} }) {
+  const rest = (page, ms) => page.waitForTimeout(Math.max(1, ms * pace));
+  const alone = turnstile(); // new projects and downloads must not overlap
+
+  const settle = async (page) => {
+    for (let i = 0; i < 6; i += 1) {
+      const skip = page.getByRole('button', { name: /^(跳过|略過|Skip|知道了|Got it|关闭|Close|Dismiss|Continue|Get started|开始使用|继续)$/i }).first();
+      if (await shown(skip)) await skip.click({ force: true }).catch(() => {});
+      else if (await page.locator('.walkthrough-click-shield').count().catch(() => 0)) await page.keyboard.press('Escape').catch(() => {});
+      else break;
+      await rest(page, 600);
+    }
+  };
+  const go = async (page, url, ms = 4000) => { await page.goto(url, { waitUntil: 'domcontentloaded' }); await rest(page, ms); };
+  const signedIn = (page) => { if (/accounts\.google\.com/.test(page.url())) throw fault('NOT_LOGGED_IN', 'not signed in'); };
+  const account = async (page) => {
+    const label = await page.locator('[aria-label*="Google 账号"], [aria-label*="Google Account"]').first().getAttribute('aria-label', { timeout: 15_000 }).catch(() => '') || '';
+    return label.match(/\(([^)]+@[^)]+)\)/)?.[1] ?? (await bodyOf(page)).match(/[\w.+-]+@gmail\.com/)?.[0] ?? null;
+  };
+  const check = async (page) => {
+    const found = await account(page);
+    if (found?.toLowerCase() !== email.toLowerCase()) throw fault('WRONG_ACCOUNT', 'this Chrome holds another account');
+  };
+  const newProject = (page) => alone(async () => {
+    await go(page, HOME, 4000);
+    signedIn(page);
+    if (!projectBase(page.url())) {
+      const create = page.getByText(/^\s*(add\w*\s*)?(新建项目|新增專案|建立專案|New project|Create project)\s*$/i).first();
+      await settle(page);
+      if (!(await shown(create))) await page.getByText(/^\s*(项目|專案|Projects)\s*$/i).first().click({ timeout: 5000 }).catch(() => {});
+      await rest(page, 1500);
+      await create.click({ timeout: 20_000 });
+      await page.waitForURL(/\/project\//, { timeout: 30_000 });
+      await rest(page, 3000);
+    }
+    return projectBase(page.url());
+  });
+  const videos = (page) => page.$$eval('flow-video-tile img', (images) => images.map((image) => image.getAttribute('src')).filter(Boolean)).catch(() => []);
+  const newest = (page) => page.locator('flow-grid-tile-container').filter({ has: page.locator('flow-video-tile') }).first();
+
+  // The newest video of this tab's own project, so tabs never mix up clips.
+  const save = (page, folder) => alone(async () => {
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      try {
+        await settle(page);
+        const tile = newest(page);
+        await tile.scrollIntoViewIfNeeded().catch(() => {});
+        await tile.hover({ timeout: 10_000 });
+        // Odd tries take the file from the browser event, even ones from the
+        // folder; which of the two works depends on how Chrome was connected.
+        const byFolder = attempt % 2 === 0;
+        const had = new Set(readdirSync(folder));
+        if (byFolder) {
+          const cdp = await context.newCDPSession(page);
+          await cdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: folder, eventsEnabled: true }).catch(() => {});
+        }
+        const waiting = byFolder ? null : page.waitForEvent('download', { timeout: 45_000 }).catch(() => null);
+        if (attempt !== 3) {
+          await tile.locator('button[aria-label="更多选项"], button[aria-label="更多選項"], button[aria-label^="More" i]').first().click({ timeout: 10_000 });
+          await page.getByRole('menuitem', { name: /^\s*(download\s*)?(下载|下載|Download)/i }).first().hover({ timeout: 10_000 });
+          await rest(page, 1200);
+          await page.locator('[role="menuitem"]').filter({ hasText: /720p/ }).filter({ hasNotText: /下载|下載|Download/i }).last().click({ timeout: 10_000, force: true });
+        } else {
+          await tile.click({ timeout: 10_000 });
+          await rest(page, 1500);
+          await page.getByRole('button', { name: /^\s*(download\s*)?(下载|下載|Download)\s*$/i }).first().click({ timeout: 10_000 });
+          await rest(page, 1200);
+          const size = page.locator('[role="menuitem"]').filter({ hasText: /720p/ }).last();
+          if (await shown(size)) await size.click({ force: true });
+        }
+        for (let i = 0; byFolder && i < 45; i += 1) {
+          await sleep(1000);
+          const name = readdirSync(folder).find((one) => !had.has(one) && !/\.(crdownload|tmp|png|txt|json)$/.test(one));
+          if (!name || !statSync(path.join(folder, name)).size) continue;
+          const file = path.join(folder, `flow-${Date.now()}.mp4`);
+          await sleep(1000);
+          renameSync(path.join(folder, name), file);
+          return file;
+        }
+        const download = await waiting;
+        if (download) {
+          const file = path.join(folder, `flow-${Date.now()}.mp4`);
+          await download.saveAs(file);
+          if (statSync(file).size > 0) return file;
+        }
+      } catch (error) { log(`下载第 ${attempt} 次没成功：${String(error.message).split('\n')[0]}`); }
+      await page.keyboard.press('Escape').catch(() => {});
+      await rest(page, 4000);
+      await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+      await rest(page, 5000);
+    }
+    throw fault('DOWNLOAD_FAIL', 'the clip is made but could not be downloaded');
+  });
+
+  /** Makes one clip. Never throws: the outcome has the runner's own shape. */
+  async function shoot(prompt, folder, { project = null, chat = null, maxPoints, timeoutMs = 12 * 60_000 }) {
+    const from = Date.now();
+    const result = { status: 'RUNNING', approvals: [], startedAt: new Date().toISOString() };
+    const page = await context.newPage();
+    let media = null;
+    try {
+      if (chat) await go(page, chat);
+      else {
+        result.projectUrl = project ?? await newProject(page);
+        await go(page, `${result.projectUrl}/chat/new`);
+      }
+      signedIn(page);
+      result.projectUrl = projectBase(page.url()) ?? result.projectUrl;
+      await check(page);
+      await settle(page);
+      media = await context.newPage();
+      await go(media, result.projectUrl, 5000);
+      await settle(media);
+      const before = new Set(await videos(media));
+
+      let box = page.getByRole('textbox', { name: /您希望创作什么|描述您的目标|What do you want to create|Describe your/i }).first();
+      if (!(await shown(box))) box = page.locator('[contenteditable="true"], textarea').last();
+      const send = async (text) => {
+        await box.click({ timeout: 30_000 });
+        await box.fill(text);
+        const button = page.getByRole('button', { name: /开始生成|发送|傳送|提交|^\s*(send|submit|arrow_\w+)?\s*(Send|Submit|Start generating)/i }).first();
+        if (await shown(button)) await button.click(); else await box.press('Enter');
+      };
+      await send(prompt);
+      result.submittedAt = new Date().toISOString();
+      let last = prompt;
+      let lastAt = Date.now();
+      let approved = 0; let retried = 0; let nudged = 0; let answered = 0; let round = 0; let made = null;
+      await rest(page, 2500);
+      result.chatUrl = page.url();
+      const waited = () => (Date.now() - lastAt) / pace;
+      while (!made) {
+        if (Date.now() - from > timeoutMs) throw fault('TIMEOUT', 'no new video in time');
+        await rest(page, 4000);
+        round += 1;
+        // The price question sometimes appears only on the project page.
+        let yes = null; let where = page;
+        for (const at of [page, media]) {
+          const button = at.locator('button, [role="button"], [role="menuitem"], [role="option"]').filter({ hasText: /^\s*(check\s*)?(批准|核准|Approve|Confirm)\s*$/i }).last();
+          if (await shown(button)) { yes = button; where = at; break; }
+        }
+        const text = await bodyOf(page);
+        const chatNow = readChat(text, last);
+        if (yes) {
+          const asks = where === page ? chatNow.asks : pricesIn((await bodyOf(where)).slice(-800));
+          if (asks.length > approved) {
+            const points = asks.at(-1);
+            if (points > maxPoints) throw fault('OVER_BUDGET', `asks ${points} points, limit ${maxPoints}`);
+            await yes.click({ force: true });
+            approved += 1;
+            lastAt = Date.now();
+            result.approvals.push({ at: new Date().toISOString(), points });
+          } else if (!approved && waited() > 30_000) throw fault('NO_PRICE', 'asked to approve without a price, so nothing was approved', { agentText: chatNow.tail });
+        }
+        if (chatNow.failed) throw fault('GEN_FAILED', 'Flow could not make this clip', { agentText: chatNow.tail });
+        if (!yes && chatNow.broken) {
+          const again = page.getByRole('button', { name: /^\s*(refresh\s*)?(重试|重試|Retry|Try again)\s*$/i }).last();
+          if (retried < 1 && await shown(again)) { await again.click().catch(() => {}); retried += 1; lastAt = Date.now(); } else if (waited() > 60_000) throw fault('NOT_STARTED', 'Flow reported a problem twice', { agentText: chatNow.tail });
+        } else if (chatNow.refused && !yes) throw fault('FLOW_REJECTED', 'Flow refused this clip', { agentText: chatNow.tail });
+        else if (!yes && !approved && chatNow.asking && answered < 1 && waited() > 12_000) {
+          last = '按你的理解和建议直接生成，不需要再问我，使用默认设置。';
+          await send(last); answered += 1; lastAt = Date.now();
+        } else if (!yes && !approved && chatNow.promised && nudged < 1 && waited() > 60_000) {
+          last = '请现在直接开始生成，按默认设置，不需要再问我。';
+          await send(last); nudged += 1; lastAt = Date.now();
+        } else if (!chatNow.started && !approved && waited() > 210_000) throw fault('NOT_STARTED', 'Flow did not start', { agentText: chatNow.tail });
+        if (!approved) continue; // no charge approved, so nothing new can appear
+        if (round % 3 === 0) { await media.reload({ waitUntil: 'domcontentloaded' }).catch(() => {}); await rest(media, 3500); }
+        made = (await videos(media)).find((source) => !before.has(source)) ?? null;
+      }
+      result.generatedAt = new Date().toISOString();
+      if (/\/chat\//.test(page.url())) result.chatUrl = page.url();
+      for (let i = 0; i < 24 && /\d+\s*%/.test(await newest(media).innerText().catch(() => '')); i += 1) await rest(media, 3000);
+      await media.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+      await rest(media, 4000);
+      result.file = await save(media, folder);
+      result.sha256 = createHash('sha256').update(readFileSync(result.file)).digest('hex');
+      result.status = 'DONE';
+    } catch (error) {
+      result.status = 'FAILED';
+      result.error = { code: error.code && /^[A-Z_]+$/.test(error.code) ? error.code : 'ERROR', message: String(error.message).split('\n')[0].slice(0, 300) };
+      if (error.agentText) result.agentText = error.agentText.slice(0, 1500);
+      const buttons = await page.$$eval('button, [role="button"], a, [contenteditable="true"], textarea', (all) => all.map((one) => `${one.tagName} ${one.getAttribute('aria-label') ?? ''} | ${(one.innerText || one.getAttribute('placeholder') || '').replace(/\s+/g, ' ').slice(0, 60)}`).slice(0, 120)).catch(() => []);
+      const report = [result.error.code, result.error.message, page.url(), '--- buttons', ...buttons, '--- page', (await bodyOf(page)).slice(-3000), '--- media', media?.url() ?? '', media ? (await bodyOf(media)).slice(-1500) : ''].join('\n');
+      writeFileSync(path.join(folder, 'why.txt'), report.replace(/[\w.+-]+@[\w.-]+/g, '<mail>'));
+      if (media) await media.screenshot({ path: path.join(folder, 'why-media.png') }).catch(() => {});
+      await page.screenshot({ path: path.join(folder, 'why.png') }).catch(() => {});
+    } finally {
+      result.seconds = Math.round((Date.now() - from) / 1000);
+      writeFileSync(path.join(folder, `${new Date().toISOString().replace(/[:.]/g, '-')}-result.json`), JSON.stringify(result, null, 2));
+      await page.close().catch(() => {});
+      await media?.close().catch(() => {});
+    }
+    return result;
+  }
+
+  /** Confirms the account before anything is sent. */
+  async function verify() {
+    const page = await context.newPage();
+    try { await go(page, HOME, 3000); signedIn(page); await check(page); } finally { await page.close().catch(() => {}); }
+  }
+  return { shoot, verify, close };
+}

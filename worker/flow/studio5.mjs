@@ -6,11 +6,13 @@
 // FLOW_RUNNER_DIR points at the local flow-runner folder.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { access, copyFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beatTimes, makePlan, plain, planProblems } from '../../api/_viral-plan.mjs';
+import { flowTabs, openChrome, turnstile } from './flow-tabs.mjs';
 import { composeAd, run as ffmpeg } from '../../api/_viral-compose.mjs';
 
 const GOOD_ENOUGH = 0.85;
@@ -116,7 +118,10 @@ export function phrasesFor(line, speech) {
 export function outOfPoints(result) {
   const text = [result.agentText, ...(result.autoReplies ?? []).map((item) => item.question)].join('\n');
   const [, left] = text.match(/(?:仅剩|仅余|只剩)\s*(\d+)\s*(?:积分|点数|点)/u) ?? [];
-  if (left === undefined) return null;
+  if (left === undefined) {
+    const english = text.match(/only (?:have )?(\d+) (?:\w+ )?credits?|(not enough|insufficient|out of) (?:\w+ )?credits/i);
+    return english ? `剩 ${english[1] ?? '不够的'} 点` : null;
+  }
   const [, refresh] = text.match(/(\d{4}-\d\d-\d\d \d\d:\d\d UTC)\s*刷新/u) ?? [];
   return `剩 ${left} 点${refresh ? `，${refresh} 刷新` : ''}`;
 }
@@ -133,7 +138,36 @@ export function localTools(runner, { customer, market }) {
   const accounts = list(process.env.FLOW_ACCOUNTS || process.env.FLOW_ACCOUNT);
   const profileOf = new Map();
   const skipped = new Map();
+  // One Chrome stays open for the whole film and works in several tabs. When it
+  // can not be opened, the older one-clip-at-a-time runner does the work.
+  let tabs = null;
+  let tabsWork = Boolean(profiles.length) && process.env.FLOW_TABS !== '0';
+  const saving = turnstile();
+  const runnerTurn = turnstile();
+  const opening = turnstile();
+  const openTabs = (owner, email) => opening(async () => {
+    if (tabs?.owner === owner) return tabs;
+    if (tabs) { await tabs.close(); tabs = null; }
+    const { chromium } = createRequire(path.join(runner, 'package.json'))('playwright');
+    for (const profile of profileOf.has(owner) ? [profileOf.get(owner)] : profiles) {
+      if (!(await exists(profile))) continue;
+      const chrome = await openChrome({ chromium, profile, downloads: path.join(os.tmpdir(), 'studio5-downloads') });
+      const found = flowTabs({ ...chrome, email, log: (text) => console.log(text) });
+      try { await found.verify(); } catch (error) {
+        await chrome.close();
+        if (['WRONG_ACCOUNT', 'NOT_LOGGED_IN'].includes(error.code)) continue;
+        throw error;
+      }
+      profileOf.set(owner, profile);
+      tabs = { ...found, owner };
+      return tabs;
+    }
+    return null;
+  });
   return {
+    /** How many clips may be filmed at once. */
+    get lanes() { return tabsWork ? 3 : 1; },
+    async close() { await tabs?.close(); tabs = null; },
     async ask({ prompt }) {
       // An empty folder and no connectors: the writer needs the brief, not a
       // project to read. An older claude without these options gets a plain call.
@@ -147,7 +181,7 @@ export function localTools(runner, { customer, market }) {
       }
       throw new Error(`flow_plan_writer_failed:${(last.stderr || last.stdout).slice(-200)}`);
     },
-    async shoot(prompt, folder, { maxPoints, chatUrl, owner: chatOwner } = {}) {
+    async shoot(prompt, folder, { maxPoints, chatUrl, owner: chatOwner, lane = 0 } = {}) {
       if (!accounts.length) accounts.push(...list((await readJson(path.join(runner, 'config.json'), {})).flowEmail));
       if (!accounts.length) throw new Error('flow_account_not_configured');
       const file = path.join(folder, 'prompt.txt');
@@ -163,13 +197,34 @@ export function localTools(runner, { customer, market }) {
         if (skipped.has(owner)) { empty = skipped.get(owner) ?? empty; continue; }
         const stateFile = path.join(runner, 'state', 'customers', `${customer}-studio5-${owner}.json`);
         const state = await readJson(stateFile, {});
-        const flow = async (profile, ...args) => {
+        const flow = (profile, ...args) => runnerTurn(async () => {
           const before = new Set(await readdir(folder));
           await command(process.execPath, [path.join(runner, 'flow-runner.mjs'), ...args, '--expect-email', email, '--out', folder, ...(profile ? ['--profile', profile] : [])], { cwd: runner });
           const last = (await readdir(folder)).filter((name) => name.endsWith('-result.json') && !before.has(name)).sort().pop();
           return last ? readJson(path.join(folder, last), {}) : {};
-        };
+        });
         let result;
+        if (tabsWork) {
+          try {
+            const open = await openTabs(owner, email);
+            if (!open) { skipped.set(owner, null); continue; }
+            // Every lane keeps its own project, so clips can not be mixed up.
+            const project = lane ? state.lanes?.[lane] : state.projectUrl;
+            result = await open.shoot(prompt, folder, { maxPoints, chat: chatUrl, project });
+            if (result.projectUrl && !project) await saving(async () => {
+              const now = await readJson(stateFile, {});
+              if (lane) now.lanes = { ...now.lanes, [lane]: result.projectUrl }; else now.projectUrl ??= result.projectUrl;
+              await writeFile(stateFile, JSON.stringify(now));
+            });
+            if (result.status !== 'DONE' && outOfPoints(result)) { empty = result; skipped.set(owner, result); continue; }
+            return { ...result, owner };
+          } catch (error) {
+            console.log(`多窗口拍摄打不开，改回一个一个拍：${String(error.message).split('\n')[0]}`);
+            tabsWork = false;
+            await tabs?.close();
+            tabs = null;
+          }
+        }
         for (const profile of profileOf.has(owner) ? [profileOf.get(owner)] : profiles.length ? profiles : [null]) {
           if (profile && !(await exists(profile))) continue;
           result = await flow(profile, 'run', '--prompt-file', file, '--timeout-min', '12', '--max-points', String(maxPoints),
@@ -249,27 +304,43 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     return manifest;
   };
 
+  // Work running beside the main line: its outcome is kept, never unhandled.
+  const working = new Set();
+  const settled = (promise) => {
+    const kept = promise.then((value) => ({ get: () => value }), (error) => ({ get: () => { throw error; } }));
+    working.add(kept);
+    void kept.then(() => working.delete(kept));
+    return kept;
+  };
+  const scoring = turnstile(); // the speech checker fills the memory of this computer
+
   // A clip already paid for is used again when the same job is restarted.
   const used = new Set();
-  const clip = async (name, prompt, { tier = 'lite', chatUrl, owner } = {}) => {
+  let pending = 0;
+  const clip = async (name, prompt, { tier = 'lite', chatUrl, owner, lane } = {}) => {
     log(`开始 ${name}`);
     const folder = at(name);
     await mkdir(folder, { recursive: true });
     const done = await readJson(path.join(folder, 'clip.json'), null);
     if (done?.prompt === prompt && await exists(done.file)) { used.add(done.hash); manifest.steps.push({ name, reused: true, points: done.points }); return done; }
     let code;
+    let why = '';
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      if (manifest.steps.reduce((sum, step) => sum + step.points, 0) + POINTS[tier] > (Number(job.maxPoints) || 200)) throw new Error('flow_points_limit');
-      const result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl, owner }));
+      if (manifest.steps.reduce((sum, step) => sum + step.points, 0) + pending + POINTS[tier] > (Number(job.maxPoints) || 200)) throw new Error('flow_points_limit');
+      // Clips being filmed side by side have not reported their price yet.
+      pending += POINTS[tier];
+      let result;
+      try { result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], chatUrl, owner, lane })); } finally { pending -= POINTS[tier]; }
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
+      why = code ? String(result.error?.message ?? '').slice(0, 160) : '';
       const empty = code ? outOfPoints(result) : null;
       if (empty) { manifest.steps.push({ name, attempt, status: 'NO_POINTS', points: 0 }); throw new Error(`flow_no_points:${empty}`); }
       // Flow's library sometimes hands back an earlier video.
       if (!code && used.has(hash)) code = 'OLD_VIDEO';
       // Flow returns the points of a failed generation.
       const points = code === 'GEN_FAILED' ? 0 : (result.approvals ?? []).reduce((sum, item) => sum + (item.points ?? 0), 0);
-      manifest.steps.push({ name, attempt, status: code ?? 'DONE', points });
+      manifest.steps.push({ name, attempt, status: code ?? 'DONE', points, ...(code ? { why: String(result.error?.message ?? '').slice(0, 200) } : {}) });
       if (!code) {
         used.add(hash);
         const shot = { prompt, file: result.file, points, hash, chatUrl: result.chatUrl ?? null, owner: result.owner ?? null };
@@ -279,7 +350,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       // Anything else may have been charged already: stop instead of paying twice.
       if (!['GEN_FAILED', 'NOT_STARTED'].includes(code)) break;
     }
-    throw new Error(`flow_clip_failed:${name}:${code}`);
+    throw new Error(`flow_clip_failed:${name}:${code}${why ? `:${why}` : ''}`);
   };
 
   const secondsOf = async (file) => {
@@ -307,18 +378,36 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     // Free local steps first, so a fault there never wastes Flow points.
     const music = await tools.music();
     const ctaFile = at('cta.wav');
-    if (!(await exists(ctaFile))) {
-      // The same closing line in the same voice is only ever made once.
-      const kept = path.join(output, '..', '_voice', `${createHash('sha256').update(`${job.market ?? 'MY'}|${plan.cta.spoken}`).digest('hex').slice(0, 24)}.wav`);
-      if (!(await exists(kept))) {
-        log('开始 配音');
-        await mkdir(path.dirname(kept), { recursive: true });
-        if (await timed('voice', () => tools.voice(plan.cta.spoken, `${kept}.part.wav`)) === 'spare') manifest.notes.push('本机配音没反应，结尾一句用了备用声音');
-        await rename(`${kept}.part.wav`, kept);
+    // The closing voice is made while the filming runs; it has its own backup.
+    const voiceReady = settled((async () => {
+      if (!(await exists(ctaFile))) {
+        // The same closing line in the same voice is only ever made once.
+        const kept = path.join(output, '..', '_voice', `${createHash('sha256').update(`${job.market ?? 'MY'}|${plan.cta.spoken}`).digest('hex').slice(0, 24)}.wav`);
+        if (!(await exists(kept))) {
+          log('开始 配音');
+          await mkdir(path.dirname(kept), { recursive: true });
+          if (await timed('voice', () => tools.voice(plan.cta.spoken, `${kept}.part.wav`)) === 'spare') manifest.notes.push('本机配音没反应，结尾一句用了备用声音');
+          await rename(`${kept}.part.wav`, kept);
+        }
+        await copyFile(kept, ctaFile);
       }
-      await copyFile(kept, ctaFile);
-    }
-    const cta = { file: ctaFile, seconds: (await heard(ctaFile, 'cta')).at(-1)?.end ?? await secondsOf(ctaFile) };
+      return { file: ctaFile, seconds: (await heard(ctaFile, 'cta')).at(-1)?.end ?? await secondsOf(ctaFile) };
+    })());
+
+    // Scenes and cover do not need the presenter, so they are filmed beside her.
+    const extras = [...Object.entries(plan.broll).map(([id, scene], index) => ({ id, name: `B${index + 1}`, prompt: sceneText(plan, scene) })), { name: 'C1', prompt: coverText(plan) }];
+    const filmed = {};
+    const filmExtras = async (lane) => {
+      for (let next = extras.shift(); next; next = extras.shift()) {
+        // A missing scene is covered by the presenter instead of failing the job.
+        try { filmed[next.id ?? 'cover'] = (await clip(next.name, next.prompt, { lane })).file; } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(error.message); }
+      }
+    };
+    // A fault in the free local steps shows within seconds; no points before that.
+    const early = await Promise.race([voiceReady, new Promise((resolve) => setTimeout(resolve, 20_000, null))]);
+    early?.get();
+    let beside = null;
+    const startBeside = () => { beside ??= settled(Promise.all(Array.from({ length: Math.max(0, (tools.lanes ?? 1) - 1) }, (_, index) => filmExtras(index + 1)))); };
 
     // One conversation, extended line by line, keeps one person on screen.
     const lite = job.presenterTier === 'lite';
@@ -326,6 +415,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const takes = [];
     let chat = null;
     let restarts = 0;
+    const checks = [];
+    startBeside();
     for (let index = 0; index < plan.segments.length; index += 1) {
       const segment = plan.segments[index];
       const name = `A${index + 1}`;
@@ -334,7 +425,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       let shot;
       if (extended) {
         try { shot = await clip(name, extendText(segment), { tier, ...chat }); } catch (error) {
-          if (/:ACCOUNT_CHANGED$/.test(error.message) && restarts < 2) {
+          if (/:ACCOUNT_CHANGED(:|$)/.test(error.message) && restarts < 2) {
             // Another account can not continue this person: start her again there.
             restarts += 1;
             manifest.notes.push(`${name} 时账号点数用完，已自动换账号，主播从第 1 段重拍`);
@@ -359,9 +450,9 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         return part;
       };
       let file = await own(shot);
-      let score = await tools.score(file, segment.line, at(name));
+      let score = extended ? null : await timed('check', () => tools.score(file, segment.line, at(name)));
       // Later lines continue the same conversation, so only a fresh clip can be redone.
-      if (score !== null && score < GOOD_ENOUGH && !extended) {
+      if (score !== null && score < GOOD_ENOUGH) {
         const first = { file, score, shot };
         await rename(at(name, 'clip.json'), at(name, 'clip-first.json'));
         try {
@@ -371,26 +462,31 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         } catch (error) { manifest.notes.push(`${name} 重拍失败：${error.message}`); score = -1; }
         if (score < first.score) ({ file, score, shot } = first);
       }
-      if (score !== null && score < GOOD_ENOUGH) manifest.qaNote = `${manifest.qaNote ?? ''}第 ${index + 1} 句口播有个别字可能不够清楚，画面上的字幕是准确的。`;
+      const note = (value) => { if (value !== null && value < GOOD_ENOUGH) manifest.qaNote = `${manifest.qaNote ?? ''}第 ${index + 1} 句口播有个别字可能不够清楚，画面上的字幕是准确的。`; };
+      note(score);
       chat = lite ? null : { chatUrl: shot.chatUrl, owner: shot.owner };
       const speech = await heard(file, name);
       if (!speech.length) throw new Error(`flow_no_speech:${name}`);
-      takes.push({ file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) });
+      const take = { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) };
+      takes.push(take);
+      // A continued line is never redone, so its check need not hold up the next.
+      if (extended) checks.push(settled(scoring(async () => { take.score = await tools.score(file, segment.line, at(name)); note(take.score); })));
     }
-    const broll = {};
-    for (const [index, [id, scene]] of Object.entries(plan.broll).entries()) {
-      // A missing scene is covered by the presenter instead of failing the job.
-      try { broll[id] = (await clip(`B${index + 1}`, sceneText(plan, scene))).file; } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(error.message); }
-    }
-    let coverFile = takes[0].file;
-    try { coverFile = (await clip('C1', coverText(plan))).file; } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(error.message); }
+    await Promise.all(checks);
+    if (beside) (await beside).get();
+    await filmExtras(); // whatever is left, or everything when only one clip at a time is possible
+    const { cover, ...broll } = filmed;
+    const coverFile = cover ?? takes[0].file;
+    const cta = (await voiceReady).get();
 
     log('开始 剪辑');
     const ad = await timed('edit', () => composeAd({ plan, takes, broll, coverFile, cta, music, workdir: output }));
     return await finish({ status: 'DONE', deliverable: ad.file, cover: ad.coverFile, seconds: ad.seconds, cuts: ad.cuts, voiceScores: takes.map((take) => take.score) });
   } catch (error) {
+    // Clips still being filmed are paid for: let them finish and be kept.
+    if (working.size) await Promise.all(working);
     return finish({ status: 'FAILED', error: String(error.message).slice(0, 600) });
-  }
+  } finally { await tools.close?.(); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
