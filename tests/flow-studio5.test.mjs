@@ -302,5 +302,18 @@ test('an unclear line filmed from her picture is filmed once more, beside the ot
   assert.equal(manifest.steps.filter((step) => step.name === 'A3').length, 2);
   assert.equal(manifest.voiceScores[2], 0.97);
   assert.equal(manifest.qaNote, undefined);
-  assert.equal(shots.filter((shot) => shot.images).length, 4, 'lines 2 to 4 and the second take of line 3');
+  assert.equal(shots.filter((shot) => shot.images && !shot.prompt.includes('纯绿色幕布')).length, 4, 'lines 2 to 4 and the second take of line 3');
+});
+
+test('the cover shows the presenter of this film, from her picture; without leave it is filmed from words', { timeout: 240_000 }, async () => {
+  const first = await setup();
+  const manifest = await flowVideo({ ...job, plan: plan() }, path.join(first.output, 'cover'), { ...first.tools, lanes: 4, mayUpload: true }, quiet);
+  assert.equal(manifest.status, 'DONE', manifest.error);
+  const cover = first.shots.filter((shot) => shot.prompt.includes('纯绿色幕布'));
+  assert.equal(cover.length, 1);
+  assert.match(cover[0].prompt, /参考图里的这个人/);
+  assert.ok(cover[0].images[0].endsWith('host.jpg'));
+  const second = await setup();
+  await flowVideo({ ...job, plan: plan() }, path.join(second.output, 'cover'), { ...second.tools, lanes: 4 }, quiet);
+  assert.equal(second.shots.filter((shot) => shot.prompt.includes('纯绿色幕布') && !shot.images).length, 1);
 });

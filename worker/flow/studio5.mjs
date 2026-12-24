@@ -60,6 +60,8 @@ export const extendText = (segment, plan = {}) => [
 // Flow keeps failing on scenes that name a messaging platform.
 export const sceneText = (plan, scene) => [LITE, `${ASK}只要画面和现场环境声，不要任何人说话、不要旁白、不要音乐。`, `场景：${scene.replace(/whats\s*app/gi, '聊天软件')}。画面里的人都是：${plan.people}${looks(plan.people)}，穿长袖上班服或工作服。`, CLEAN].join('\n');
 export const coverText = (plan) => [LITE, `${ASK}人物：${plan.presenter}${looks(plan.presenter)}。半身居中，背景是完全均匀的纯绿色幕布。全程保持一个夸张的惊喜表情：张嘴、睁大眼、一只手指向上方。不说话。`, CLEAN, '不要音乐。'].join('\n');
+/** The cover shows the presenter of this very film, from her picture. */
+export const coverLikeText = (plan) => [LITE, `${ASK}人物就是参考图里的这个人：同样的脸、发型和衣服。半身居中，背景换成完全均匀的纯绿色幕布。全程保持一个夸张的惊喜表情：张嘴、睁大眼、一只手指向上方。不说话。`, CLEAN, '不要音乐。'].join('\n');
 
 const RATE = 16000;
 /** Spoken stretches in 16 kHz mono sound. The bar sits between this clip's own
@@ -377,6 +379,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     sameHost = before.plan.presenter === plan.presenter && (before.plan.style ?? 'lively') === (plan.style ?? 'lively');
     for (const name of await readdir(job.previous).catch(() => [])) {
       if (!/^[ABC]\d$/.test(name) || (name[0] === 'A' && !sameHost)) continue;
+      // The cover is a picture of her, so another presenter needs another cover.
+      if (name[0] === 'C' && before.plan.presenter !== plan.presenter) continue;
       const old = await readJson(path.join(job.previous, name, 'clip.json'), null);
       if (old && await exists(old.file)) kept.set(old.prompt, { ...old, host: name[0] === 'A', score: name[0] === 'A' ? before.manifest?.voiceScores?.[Number(name[1]) - 1] ?? null : null });
     }
@@ -509,12 +513,15 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     await mkdir(at('ready'), { recursive: true });
     // A change of words on the cover or the closing card needs no camera at all.
     const lines = plan.segments.map((segment) => [likeText(plan, segment), extendText(segment, plan), presenterText(plan, segment, job.presenterTier === 'lite')]);
-    const allKept = lines.every((texts) => texts.some((text) => kept.has(text))) && [...Object.values(plan.broll).filter((scene) => !ownScene(scene)).map((scene) => sceneText(plan, scene)), coverText(plan)].every((text) => kept.has(text));
+    const oldCover = [coverLikeText(plan), coverText(plan)].find((text) => kept.has(text));
+    const allKept = lines.every((texts) => texts.some((text) => kept.has(text))) && [...Object.values(plan.broll).filter((scene) => !ownScene(scene)).map((scene) => sceneText(plan, scene))].every((text) => kept.has(text)) && Boolean(oldCover);
     const faults = allKept ? [] : await timed('ready', async () => (await tools.ready?.(at('ready'))) ?? []);
     if (faults.length) throw new Error(faults.join(' + '));
 
     // Scenes and cover do not need the presenter, so they are filmed beside her.
-    const extras = [{ name: 'C1', prompt: coverText(plan) }, ...Object.entries(plan.broll).map(([id, scene], index) => ({ id, name: `B${index + 1}`, prompt: sceneText(plan, scene), own: ownScene(scene) })).filter((one) => !one.own)];
+    // The cover waits for her picture where one may be used; it is ready before her last lines are.
+    const coverOfHer = !oldCover && tools.mayUpload && job.presenterTier !== 'lite' && (tools.lanes ?? 1) >= 3;
+    const extras = [...(coverOfHer ? [] : [{ name: 'C1', prompt: oldCover ?? coverText(plan) }]), ...Object.entries(plan.broll).map(([id, scene], index) => ({ id, name: `B${index + 1}`, prompt: sceneText(plan, scene), own: ownScene(scene) })).filter((one) => !one.own)];
     const filmed = {};
     // The customer's own pictures need no camera.
     for (const [id, scene] of Object.entries(plan.broll)) {
@@ -556,6 +563,15 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
     const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')] });
+    let coverShot = null;
+    const filmCover = () => {
+      if (!coverOfHer || coverShot) return;
+      coverShot = settled(clip('C1', coverLikeText(plan), { lane: 7, images: [at('host.jpg')] }).catch(async (error) => {
+        if (/^flow_(no_points|points_limit)/.test(error.message)) throw error;
+        manifest.notes.push(`封面照主播拍没成功，改为按描述拍：${error.message}`);
+        return clip('C1', coverText(plan), { lane: 7 });
+      }));
+    };
     const filmAhead = async (file, first = 1) => {
       // Flow asks to confirm the rights to an uploaded picture. The owner answers
       // that once; until he has, her lines are filmed one after another.
@@ -569,7 +585,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     // A customer who already has a presenter: her picture exists, so nothing waits for line 1.
     const known = before ? (sameHost && lines.some((texts) => !texts.some((text) => kept.has(text))) ? path.join(job.previous, 'host.jpg') : null) : job.host?.presenter === plan.presenter ? job.host.picture : null;
     let pictured = false;
-    if (known && tools.mayUpload && await exists(known)) { await copyFile(known, at('host.jpg')); await filmAhead(null, 0); pictured = ahead.size > 0; }
+    if (known && tools.mayUpload && await exists(known)) { await copyFile(known, at('host.jpg')); filmCover(); await filmAhead(null, 0); pictured = ahead.size > 0; }
     for (let index = 0; index < plan.segments.length; index += 1) {
       const segment = plan.segments[index];
       const name = `A${index + 1}`;
@@ -637,6 +653,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       if (!old || !chat) chat = lite || !shot.chatUrl ? null : { chatUrl: shot.chatUrl, owner: shot.owner };
       if (!index && !pictured) {
         await ffmpeg(['-ss', '0.4', '-i', file, '-frames:v', '1', '-q:v', '2', at('host.jpg')], output);
+        filmCover();
         if (!before) await filmAhead(file);
       }
       const speech = await heard(file, name);
@@ -660,6 +677,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     for (const one of redo.filter(({ take }) => takes.includes(take))) await refilm(one);
     if (beside) (await beside).get();
     await filmExtras(); // whatever is left, or everything when only one clip at a time is possible
+    if (coverOfHer && !coverShot) { if (await exists(at('host.jpg'))) filmCover(); }
+    if (coverShot) try { filmed.cover = (await coverShot).get().file; } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(error.message); }
     const { cover, ...broll } = filmed;
     const coverFile = cover ?? takes[0].file;
     const cta = (await voiceReady).get();
