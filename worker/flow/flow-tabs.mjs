@@ -239,31 +239,42 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
 
   /** Gives Flow pictures to work from: the presenter's own look, or the shop's real place and devices. */
   const attach = async (page, files, agreed) => {
-    const chips = () => page.locator('img').count().catch(() => 0);
-    const before = await chips();
+    // A name of its own for every picture: an earlier film's presenter may
+    // still be in the same project.
+    const named = files.map((file) => { const buffer = readFileSync(file); return { name: `${path.basename(file, path.extname(file))}-${createHash('sha256').update(buffer).digest('hex').slice(0, 10)}${path.extname(file)}`, mimeType: /png$/i.test(file) ? 'image/png' : 'image/jpeg', buffer }; });
     const upload = page.locator('input[type="file"]').first();
-    let sent = await upload.count() ? await upload.setInputFiles(files).then(() => true, () => false) : false;
+    let sent = await upload.count() ? await upload.setInputFiles(named).then(() => true, () => false) : false;
     if (!sent) {
-      const chooser = page.waitForEvent('filechooser', { timeout: 20_000 }).catch(() => null);
       const add = await page.getByRole('button', { name: /Add ingredients|添加素材|新增素材|添加元素|将.*添加到提示/i }).first().click({ timeout: 8000 }).then(() => true, () => false);
       if (!add) throw fault('NO_UPLOAD', 'the page offers no place for a picture');
       await rest(page, 1200);
       const entry = page.locator('[role="menuitem"], [role="option"], [role="tab"], button').filter({ hasText: /Upload|上传|上傳/i }).last();
+      const chooser = page.waitForEvent('filechooser', { timeout: 15_000 }).catch(() => null);
       if (await shown(entry)) await entry.click({ timeout: 5000 }).catch(() => {});
       const opened = await chooser;
-      if (opened) { await opened.setFiles(files); sent = true; }
+      if (opened) { await opened.setFiles(named); sent = true; }
     }
     if (!sent) throw fault('NO_UPLOAD', 'the page offers no place for a picture');
     // A first upload may ask about rights to the picture; that answer is the owner's to give.
-    for (let i = 0; i < 20; i += 1) {
-      await rest(page, 1500);
+    const last = named.at(-1).name;
+    const into = page.locator('button').filter({ hasText: /^\s*(Add to prompt|添加到提示.*|加入提示.*|新增至提示.*)\s*$/i }).first();
+    for (let i = 0; i < 40; i += 1) {
+      await rest(page, 800);
       if (await shown(page.getByText(/have the (necessary )?rights|rights to (use|upload)|你拥有|您拥有.*权利|I agree/i).first())) {
         // Answered only where the owner gave his yes beforehand (consent.json).
         const yes = page.getByRole('button', { name: /^(I agree|同意|我同意)$/i }).first();
         if (agreed && await shown(yes)) { await yes.click({ timeout: 5000 }); continue; }
         throw fault('NEEDS_OWNER', 'the page asks to confirm rights for uploaded pictures');
       }
-      if (await chips() > before && !await shown(page.getByText(/Uploading|正在上传|正在上傳/i).first())) return;
+      if (await shown(page.getByText(/Uploading|正在上传|正在上傳/i).first())) continue;
+      const mine = page.locator('button').filter({ hasText: last }).first();
+      if (!await shown(mine) || !await shown(into)) continue;
+      await mine.click({ timeout: 5000 }).catch(() => {});
+      await rest(page, 400);
+      await into.click({ timeout: 5000 }).catch(() => {});
+      await rest(page, 800);
+      if (await shown(into)) continue;
+      return;
     }
     throw fault('NO_UPLOAD', 'the picture did not arrive');
   };

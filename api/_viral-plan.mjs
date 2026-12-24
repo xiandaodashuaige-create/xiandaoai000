@@ -138,7 +138,7 @@ Rules:
 - Never ask the viewer to message, click, add or contact inside segments. That belongs only in cta.spoken (at most 24 characters).
 - Use only facts, prices and numbers in the brief: never invent a technique, material, benefit, time saving, service style or offer. Feelings and everyday situations are fine; a visible result (glowing skin, separated lashes) is a claim, so leave it out unless the brief says it. No guarantees. No question marks in on-screen words. No platform logos.
 - style: ${Object.entries(STYLES).map(([name, style]) => `${name} = ${style.plan}`).join('; ')}. Take the one the brief or the customer's preferences ask for, in whatever words; otherwise lively.
-- SHOP PHOTOS, if present, describe the customer's real place, devices and way of working: broll and settings must look like them (same kind of room, device shape and colour, hand movement). Never name a device brand the brief does not name.
+- SHOP PHOTOS, if present, describe the customer's real place, devices and way of working. Use them: when can_be_shown_as_is is true, show the real picture by writing that broll entry as "OWN <id>: what it shows" (each id once, at most 3); otherwise write a broll scene that looks like it (same kind of room, device shape and colour, tool, hand movement step by step). At least 1 broll scene is always filmed new. Never name a device brand the brief does not name.
 - CUSTOMER PREFERENCES, if present, are how this customer likes videos made. They are never a source of facts about the shop.
 - Respect every "must not appear" item in the brief. People, shops and clothing must fit the target market.
 - A reference breakdown, if present, gives METHOD only (hook type, order, pace). Never copy its words, numbers or people.`;
@@ -185,6 +185,9 @@ export function tidyPlan(plan) {
 /** Rules first, then a second reader for invented facts. */
 async function checkPlan(plan, { brief, text, maxLine, ask, options }) {
   const problems = planProblems(plan, brief, maxLine);
+  const own = Object.values(plan.broll ?? {}).map((scene) => String(scene).match(/^OWN (\w+)/)?.[1]).filter(Boolean);
+  const wrong = own.filter((id, index) => !(options.showable ?? []).includes(id) || own.indexOf(id) < index);
+  if (wrong.length) problems.push(`broll: OWN ${wrong.join(', ')} can not be shown, describe a new scene instead`);
   if (problems.length) return problems;
   const shown = { topLine: plan.topLine, cover: plan.cover, lines: plan.segments.map((segment) => segment.line), cards: plan.segments.flatMap((segment) => segment.beats.map((beat) => beat.visual).filter((visual) => visual.lines || visual.messages)), cta: plan.cta };
     const { unsupported } = await ask({ prompt: `${REVIEW}\n\nBRIEF:\n${text}\n\nAD:\n${JSON.stringify(shown)}` }, options);
@@ -195,7 +198,7 @@ export async function makePlan({ brief, reference = null, style = null, preferen
   const ask = options.ask ?? askJson;
   const text = String(brief).slice(0, 6000);
   const maxLine = options.maxLineChars ?? MAX_LINE_CHARS;
-  const base = `${promptFor(maxLine)}\n\nBRIEF:\n${text}${reference ? `\n\nREFERENCE BREAKDOWN:\n${JSON.stringify(reference).slice(0, 6000)}` : ''}${photos ? `\n\nSHOP PHOTOS:\n${JSON.stringify(photos).slice(0, 3000)}` : ''}${preferences.length ? `\n\nCUSTOMER PREFERENCES:\n- ${preferences.join('\n- ').slice(0, 2000)}` : ''}${STYLES[style] ? `\n\nThe customer chose style: ${style}` : ''}`;
+  const base = `${promptFor(maxLine)}\n\nBRIEF:\n${text}${reference ? `\n\nREFERENCE BREAKDOWN:\n${JSON.stringify(reference).slice(0, 6000)}` : ''}${photos ? `\n\nSHOP PHOTOS:\n${JSON.stringify(photos).slice(0, 5000)}` : ''}${preferences.length ? `\n\nCUSTOMER PREFERENCES:\n- ${preferences.join('\n- ').slice(0, 2000)}` : ''}${STYLES[style] ? `\n\nThe customer chose style: ${style}` : ''}`;
   const check = (plan) => checkPlan(plan, { brief, text, maxLine, ask, options });
   const read = async (prompt) => { const plan = tidyPlan(alignBeats(await ask({ prompt }, options))); return { plan, problems: await check(plan) }; };
   // Writing drafts side by side takes as long as one, and one of them usually passes.
@@ -236,13 +239,13 @@ const REVISE = `The customer has seen the finished ad below and asks for a chang
 - "beats" of a changed line must again join to the line exactly.`;
 
 /** Changes an approved plan the way the customer asks, touching nothing else. */
-export async function revisePlan({ plan: before, request, brief, preferences = [] }, options = {}) {
+export async function revisePlan({ plan: before, request, brief, preferences = [], photos = null }, options = {}) {
   const ask = options.ask ?? askJson;
   const text = String(brief).slice(0, 6000);
   // What the customer asks for in the change may state new facts, such as a price.
   const facts = `${text}\n${request}`;
   const maxLine = options.maxLineChars ?? MAX_LINE_CHARS;
-  const base = `${promptFor(maxLine)}\n\n${REVISE}\n\nBRIEF:\n${text}${preferences.length ? `\n\nCUSTOMER PREFERENCES:\n- ${preferences.join('\n- ').slice(0, 2000)}` : ''}\n\nFINISHED AD:\n${JSON.stringify(before)}\n\nCUSTOMER ASKS:\n${String(request).slice(0, 2000)}`;
+  const base = `${promptFor(maxLine)}\n\n${REVISE}\n\nBRIEF:\n${text}${photos ? `\n\nSHOP PHOTOS:\n${JSON.stringify(photos).slice(0, 5000)}` : ''}${preferences.length ? `\n\nCUSTOMER PREFERENCES:\n- ${preferences.join('\n- ').slice(0, 2000)}` : ''}\n\nFINISHED AD:\n${JSON.stringify(before)}\n\nCUSTOMER ASKS:\n${String(request).slice(0, 2000)}`;
   let problems = [];
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const answer = await ask({ prompt: `${base}${problems.length ? `\n\nYour last answer had these problems, fix them:\n- ${problems.join('\n- ')}` : ''}` }, options);

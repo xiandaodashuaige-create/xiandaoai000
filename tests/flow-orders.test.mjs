@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { makePlan, mergeRevision, revisePlan } from '../api/_viral-plan.mjs';
 import { extendText, flowVideo, presenterText } from '../worker/flow/studio5.mjs';
 import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
-import { marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf } from '../worker/flow/flow-worker.mjs';
+import { itemOf, marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf } from '../worker/flow/flow-worker.mjs';
 import { startFile } from '../worker/flow/install.mjs';
 
 const { plan: approved, brief } = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
@@ -88,6 +88,18 @@ test('changing the cover films nothing, changing one line films that line with t
   assert.equal(v3.totalPoints, 5);
   assert.deepEqual(v3.lasting, ['不要太浓的妆']);
 
+  // The next film of a customer with a known presenter: every line starts from her picture at once.
+  const known = shots.length;
+  const next = await flowVideo({ ...base, plan: approved, host: { picture: path.join(first, 'host.jpg'), presenter: approved.presenter } }, path.join(root, 'v5'), tools(), quiet);
+  assert.equal(next.status, 'DONE', next.error);
+  assert.equal(shots.slice(known).filter((shot) => shot.images).length, 4);
+  assert.equal(shots.length, known + filmed);
+  shots.length = known;
+  // Another presenter asked for: her own first line comes first, then the rest side by side.
+  await flowVideo({ ...base, plan: approved, host: { picture: path.join(first, 'host.jpg'), presenter: 'someone else' } }, path.join(root, 'v6'), tools(), quiet);
+  assert.equal(shots.slice(known).filter((shot) => shot.images).length, 3);
+  shots.length = known;
+
   const theirs = await flowVideo({ ...base, customer: 'two', previous: first, revision: '封面字改一下' }, path.join(root, 'v4'), tools('cover'), quiet);
   assert.equal(theirs.error, 'previous_film_of_another_customer');
   assert.equal(shots.length, filmed + 1);
@@ -153,7 +165,7 @@ test('language, progress words, the calls and the start-up file are right', asyn
   assert.deepEqual(await api.claim(), { id: 1 });
   assert.deepEqual(sent[0], ['https://x/rest/v1/rpc/video_agent_claim_flow_job', { p_access: 'a', p_worker_id: 'CREAT16-FLOW-V5' }]);
   assert.match(startFile('C:\\Program Files\\nodejs\\node.exe', 'D:\\a b\\keep.mjs', 'D:\\r'), /-WindowStyle Hidden -FilePath 'C:\\Program Files\\nodejs\\node\.exe' -ArgumentList '\\"D:\\a b\\keep\.mjs\\" \\"D:\\r\\"'/);
-  assert.equal((await orderToJob(order(8, { brief: '语言：粤语' }), { film: async () => null, preferences: async () => [] }, 't')).market, 'HK');
+  assert.equal((await orderToJob(order(8, { brief: '语言：粤语' }), { film: async () => null, preferences: async () => [], shop: async () => [], host: async () => null }, 't')).market, 'HK');
   await mkdir(await temp(), { recursive: true });
 });
 
@@ -173,4 +185,14 @@ test('old remarks on other posters never overrule a new film order', () => {
 test('the time record of an order holds nothing the customer wrote', () => {
   const text = JSON.stringify(timesOf({ id: 'a', brief: '客户的话', version_number: 2 }, { status: 'DONE', understood: '客户的话', totalPoints: 116, notes: ['A2 照定妆照同时拍没成功，改为接着拍：x', '客户的话'], steps: [{ name: 'A1', attempt: 1, status: 'DONE', points: 24, prompt: '客户的话' }] }));
   assert.ok(!text.includes('客户的话') && text.includes('"points":116') && text.includes('同时拍'));
+});
+
+test('shop photos come back only for the item they were given for', async () => {
+  const shop = [{ file: '/a', item: '美睫嫁接' }, { file: '/b', item: '面部护理' }, { file: '/c', item: '' }];
+  const memory = { film: async () => null, preferences: async () => [], host: async () => null, shop: async () => shop };
+  const wanted = async (brief, files) => (await orderToJob({ brief }, memory, 't', files && { files })).shop.map((item) => item.file);
+  assert.equal(itemOf('产品/服务：美睫嫁接\n时长：24 秒'), '美睫嫁接');
+  assert.deepEqual(await wanted('产品/服务：美睫嫁接\n时长：24 秒'), ['/a']);
+  assert.deepEqual(await wanted('没有写产品'), []);
+  assert.deepEqual(await wanted('产品/服务：美睫嫁接', [{ id: 'm1' }]), [], 'new files win over old ones');
 });

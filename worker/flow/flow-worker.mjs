@@ -7,7 +7,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { copyFile } from 'node:fs/promises';
 import { customerKey, memoryOf } from './customer.mjs';
+import { fetchMaterials, keepOwn } from './materials.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (file, fallback = null) => { try { return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return fallback; } };
@@ -29,6 +31,7 @@ export function stageOf(progress) {
   const made = [...done].filter((name) => /^[ABC]\d$/.test(name)).length;
   const now = String(progress?.now ?? '');
   if (now === 'edit') return ['正在剪辑和配字幕', 92];
+  if (now === 'look') return ['正在看你给的素材', 10];
   if (!progress || now === 'plan') return ['正在写脚本和分镜', 12];
   if (now === 'ready' && !made) return ['准备好了，开始拍摄', 18];
   return [`正在拍摄，已拍好 ${made} 个镜头`, Math.min(88, 20 + made * 8)];
@@ -45,13 +48,18 @@ export const ownWords = (brief) => String(brief ?? '')
   .replace(/\n*\[Audience & Outcome Insights[\s\S]*$/, '')
   .replace(/【分镜】[\s\S]*?(?=\n【|\n确认后|$)/, (board) => (/护理师细致操作过程，自然带出核心亮点|最近总觉得状态疲惫？来/.test(board) ? '' : board));
 
+/** What this film sells. A shop's photos are used again only for the same item:
+ * showing the wrong machine is worse than showing none. */
+export const itemOf = (brief) => (String(brief ?? '').match(/(?:产品\/服务|Product \/ service)[：:]\s*(.+)/)?.[1] ?? '').trim();
+
 /** An order as the filming engine wants it. A change reuses the customer's own earlier film. */
-export async function orderToJob(order, memory, customer) {
+export async function orderToJob(order, memory, customer, { files = [], missed = [] } = {}) {
   const parent = order.revision_prompt ? await memory.film(order.parent_job_id) : null;
   return {
     market: marketOf(order.brief), customer, maxPoints: 200,
     brief: parent || !order.revision_prompt ? ownWords(order.brief) : `${ownWords(order.brief)}\n\n客户对上一版的修改要求，必须做到：${order.revision_prompt}`,
     preferences: await memory.preferences(),
+    files, missed, shop: files.length ? [] : (await memory.shop()).filter((item) => item.item && item.item === itemOf(order.brief)).slice(-4), host: await memory.host(),
     ...(parent ? { previous: parent.folder, revision: order.revision_prompt } : {}),
   };
 }
@@ -70,6 +78,11 @@ export function system({ url, key, access, worker = 'CREAT16-FLOW-V5', fetcher =
     claim: () => call('video_agent_claim_flow_job', { p_worker_id: worker }),
     beat: (id, stage, progress) => call('video_agent_worker_heartbeat', { p_job_id: id, p_worker_id: worker, p_stage: stage, p_progress: progress }).catch(() => {}),
     update: (id, { status = null, progress = null, stage = null, files = null, error = null }) => call('video_agent_worker_update', { p_job_id: id, p_status: status, p_progress: progress, p_stage: stage, p_output_files: files, p_error_message: error }),
+    async download(from) {
+      const answer = await fetcher(`${url}/storage/v1/object/video-agent-inputs/${place(from)}`, { headers, signal: AbortSignal.timeout(180_000) });
+      if (!answer.ok) throw new Error(`download ${answer.status}`);
+      return Buffer.from(await answer.arrayBuffer());
+    },
     async upload(id, file) {
       const given = await call('video_agent_issue_path', { p_job_id: id, p_bucket: 'video-agent-results', p_file_name: 'flow-video.mp4' });
       const to = typeof given === 'string' ? given : Object.values(given ?? {})[0];
@@ -91,7 +104,8 @@ export async function serve(order, { api, results, memories, film, log = () => {
   const manifestFile = path.join(folder, 'manifest.json');
   let manifest = read(manifestFile);
   if (manifest?.status !== 'DONE') {
-    const job = await orderToJob(order, memory, customer);
+    await api.beat(order.id, order.input_files?.length ? '正在看你给的素材' : '正在准备', 9);
+    const job = await orderToJob(order, memory, customer, api.download ? await fetchMaterials(order, api.download, path.join(folder, 'given')) : {});
     if (job.market !== 'MY') throw new Error('这个市场的语言（粤语或英语）新程序还没开放');
     const jobFile = path.join(folder, 'job.json');
     writeFileSync(jobFile, JSON.stringify(job));
@@ -108,9 +122,11 @@ export async function serve(order, { api, results, memories, film, log = () => {
   }
   await api.beat(order.id, '拍好了，正在回传', 95);
   const to = await api.upload(order.id, manifest.deliverable);
-  await api.update(order.id, { status: 'completed', progress: 100, stage: ['已完成，可查看成片', manifest.understood, manifest.qaNote].filter(Boolean).map((part) => String(part).replace(/[。.\s]+$/, '')).join('。') + '。',
+  await api.update(order.id, { status: 'completed', progress: 100, stage: ['已完成，可查看成片', manifest.understood, manifest.qaNote, ...(manifest.unread ?? [])].filter(Boolean).map((part) => String(part).replace(/[。.\s]+$/, '')).join('。') + '。',
     files: [{ name: 'flow-video.mp4', path: to, type: 'video/mp4', usage: manifest.usage, tier: null }] });
   writeFileSync(path.join(folder, 'DELIVERED'), new Date().toISOString());
+  const used = read(path.join(folder, 'materials.json'), []).filter((item) => !item.mark);
+  if (used.length) try { await memory.shop((await keepOwn(used, path.join(memories, `${customer}-shop`), copyFile)).map((item) => ({ ...item, item: itemOf(order.brief) }))); } catch (error) { log(`shop ${error.message}`); }
   await memory.remember({ job: order.id, folder, plan: read(path.join(folder, 'plan.json')), points: manifest.totalPoints, lasting: manifest.lasting, request: order.revision_prompt });
   log(`delivered ${order.id} points=${manifest.totalPoints}`);
   return false;

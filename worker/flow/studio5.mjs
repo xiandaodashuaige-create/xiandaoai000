@@ -14,6 +14,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beatTimes, makePlan, plain, planProblems, revisePlan, styleOf } from '../../api/_viral-plan.mjs';
 import { flowTabs, openChrome, turnstile } from './flow-tabs.mjs';
+import { forWriter, ownClip, ownScene, readMaterials } from './materials.mjs';
 import { composeAd, run as ffmpeg } from '../../api/_viral-compose.mjs';
 
 const GOOD_ENOUGH = 0.85;
@@ -213,6 +214,13 @@ export function localTools(runner, { customer, market }) {
         if (!open) faults.push(why);
       }
       return faults;
+    },
+    /** The same writer, looking at pictures in one folder and nothing else. */
+    async look({ prompt, folder }) {
+      const seen = await command('claude', ['-p', '--output-format', 'text', '--strict-mcp-config', '--no-session-persistence', '--model', 'sonnet', '--allowedTools', 'Read'], { input: prompt, cwd: folder, timeoutMs: 180_000, shell: process.platform === 'win32' });
+      const json = seen.stdout.match(/\{[\s\S]*\}/);
+      if (seen.code !== 0 || !json) throw new Error(`flow_look_failed:${(seen.stderr || seen.stdout).slice(-200)}`);
+      return JSON.parse(json[0]);
     },
     async ask({ prompt }) {
       // An empty folder and no connectors: the writer needs the brief, not a
@@ -439,9 +447,26 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     // One customer's film must never be built on another's.
     if (job.previous && (!before.manifest?.customer || before.manifest.customer !== job.customer)) throw new Error('previous_film_of_another_customer');
     let plan = await readJson(at('plan.json'), null);
+    // The customer's files are looked at once; what cannot be read is said, and the film goes on.
+    let materials = await readJson(at('materials.json'), null);
+    if (!materials) {
+      // A change keeps the numbering of the earlier film and looks only at what is new.
+      materials = before ? await readJson(path.join(job.previous, 'materials.json'), []) : [];
+      const given = (job.files ?? []).filter((item) => !materials.some((old) => old.source === item.source)).map((item, index) => ({ ...item, id: `m${materials.length + index + 1}` }));
+      if (given.length) {
+        log('开始 看素材');
+        try { materials.push(...await timed('look', () => readMaterials(given, `${job.brief}\n${job.revision ?? ''}`, tools.look, at('look')))); } catch (error) { manifest.notes.push(`素材没看成：${error.message}`); (manifest.unread ??= []).push('上传的素材这次没能看懂，先按文字需求拍'); }
+      }
+      // Earlier shop material of this customer, numbered after the new ones.
+      for (const item of before ? [] : job.shop ?? []) if (await exists(item.file)) materials.push({ ...item, id: `m${materials.length + 1}` });
+      if (materials.length) await writeFile(at('materials.json'), JSON.stringify(materials, null, 1));
+    }
+    if (job.missed?.length) (manifest.unread ??= []).push(`有 ${job.missed.length} 个素材没取到`);
+    const told = forWriter(materials);
+    const showable = materials.filter((item) => item.show).map((item) => item.id);
     if (!plan && before?.plan && job.revision) {
       log('开始 改分镜');
-      const change = await timed('plan', () => revisePlan({ plan: before.plan, request: job.revision, brief: job.brief, preferences: job.preferences }, { ask: tools.ask, maxLineChars: MAX_LINE }));
+      const change = await timed('plan', () => revisePlan({ plan: before.plan, request: job.revision, brief: job.brief, preferences: job.preferences, photos: told.photos }, { ask: tools.ask, maxLineChars: MAX_LINE, showable }));
       plan = change.plan;
       Object.assign(manifest, { understood: change.understood, changed: change.parts, lasting: change.lasting });
       await writeFile(at('change.json'), JSON.stringify({ understood: change.understood, changed: change.parts, lasting: change.lasting }));
@@ -452,7 +477,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       const problems = job.plan ? planProblems(job.plan, job.brief, MAX_LINE) : [];
       if (problems.length) throw new Error(`flow_given_plan_invalid:${problems.slice(0, 4).join('|')}`);
       if (!job.plan) log('开始 写分镜');
-      plan = job.plan ?? await timed('plan', () => makePlan({ brief: job.brief, reference: job.reference ?? null, style: job.style ?? null, preferences: job.preferences ?? [], photos: job.shop ?? null }, { ask: tools.ask, maxLineChars: MAX_LINE, drafts: 2 }));
+      plan = job.plan ?? await timed('plan', () => makePlan({ brief: job.brief, reference: job.reference ?? told.reference, style: job.style ?? null, preferences: job.preferences ?? [], photos: told.photos }, { ask: tools.ask, maxLineChars: MAX_LINE, drafts: 2, showable }));
       await writeFile(at('plan.json'), JSON.stringify(plan, null, 2));
     }
     await keepClips(plan);
@@ -478,13 +503,19 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     await mkdir(at('ready'), { recursive: true });
     // A change of words on the cover or the closing card needs no camera at all.
     const lines = plan.segments.map((segment) => [likeText(plan, segment), extendText(segment, plan), presenterText(plan, segment, job.presenterTier === 'lite')]);
-    const allKept = lines.every((texts) => texts.some((text) => kept.has(text))) && [...Object.values(plan.broll).map((scene) => sceneText(plan, scene)), coverText(plan)].every((text) => kept.has(text));
+    const allKept = lines.every((texts) => texts.some((text) => kept.has(text))) && [...Object.values(plan.broll).filter((scene) => !ownScene(scene)).map((scene) => sceneText(plan, scene)), coverText(plan)].every((text) => kept.has(text));
     const faults = allKept ? [] : await timed('ready', async () => (await tools.ready?.(at('ready'))) ?? []);
     if (faults.length) throw new Error(faults.join(' + '));
 
     // Scenes and cover do not need the presenter, so they are filmed beside her.
-    const extras = [{ name: 'C1', prompt: coverText(plan) }, ...Object.entries(plan.broll).map(([id, scene], index) => ({ id, name: `B${index + 1}`, prompt: sceneText(plan, scene) }))];
+    const extras = [{ name: 'C1', prompt: coverText(plan) }, ...Object.entries(plan.broll).map(([id, scene], index) => ({ id, name: `B${index + 1}`, prompt: sceneText(plan, scene), own: ownScene(scene) })).filter((one) => !one.own)];
     const filmed = {};
+    // The customer's own pictures need no camera.
+    for (const [id, scene] of Object.entries(plan.broll)) {
+      const item = materials.find((one) => one.id === ownScene(scene));
+      if (!item) continue;
+      try { filmed[id] = await timed('own', () => ownClip(item, at(`own-${id}.mp4`), output)); manifest.steps.push({ name: `own-${id}`, status: 'DONE', points: 0 }); } catch (error) { manifest.notes.push(`${item.id} 用不了：${error.message}`); }
+    }
     const filmExtras = async (lane) => {
       for (let next = extras.shift(); next; next = extras.shift()) {
         // A missing scene is covered by the presenter instead of failing the job.
@@ -508,18 +539,21 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const redo = [];
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
-    const filmAhead = async (file) => {
+    const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')] });
+    const filmAhead = async (file, first = 1) => {
       // Flow asks to confirm the rights to an uploaded picture. The owner answers
       // that once; until he has, her lines are filmed one after another.
-      if (!tools.mayUpload || lite || (tools.lanes ?? 1) < 3 || lines.slice(1).every((texts) => texts.some((text) => kept.has(text)))) return;
-      const picture = at('host.jpg');
-      await ffmpeg(['-ss', '0.4', '-i', file, '-frames:v', '1', '-q:v', '2', picture], output);
+      if (!tools.mayUpload || lite || (tools.lanes ?? 1) < 3 || lines.slice(first).every((texts) => texts.some((text) => kept.has(text)))) return;
       plan.segments.forEach((segment, index) => {
-        if (!index || lines[index].some((text) => kept.has(text))) return;
-        ahead.set(index, settled(clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: 3 + index, images: [picture] })));
+        if (index < first || lines[index].some((text) => kept.has(text))) return;
+        ahead.set(index, settled(fromPicture(segment, index)));
       });
     };
     startBeside();
+    // A customer who already has a presenter: her picture exists, so nothing waits for line 1.
+    const known = before ? (sameHost && lines.filter((texts) => !texts.some((text) => kept.has(text))).length > 1 ? path.join(job.previous, 'host.jpg') : null) : job.host?.presenter === plan.presenter ? job.host.picture : null;
+    let pictured = false;
+    if (known && tools.mayUpload && await exists(known)) { await copyFile(known, at('host.jpg')); await filmAhead(null, 0); pictured = ahead.size > 0; }
     for (let index = 0; index < plan.segments.length; index += 1) {
       const segment = plan.segments[index];
       const name = `A${index + 1}`;
@@ -533,8 +567,11 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         try { shot = (await waiting).get(); } catch (error) {
           if (/^flow_(no_points|points_limit)/.test(error.message)) throw error;
           manifest.notes.push(`${name} 照定妆照同时拍没成功，改为接着拍：${error.message}`);
+          // Nothing to go on from yet: a new line 1 would be another face, so all start from her.
+          if (!chat && !before) { await Promise.all(ahead.values()); ahead.clear(); pictured = false; for (let next = index + 1; next < plan.segments.length; next += 1) await rename(at(`A${next + 1}`, 'clip.json'), at(`A${next + 1}`, 'clip-old.json')).catch(() => {}); }
         }
       }
+      const again = shot ? () => fromPicture(segment, index) : fresh;
       if (shot) { /* filmed side by side */ } else if (old) shot = await clip(name, old, { tier });
       else if (extended) {
         try { shot = await clip(name, extendText(segment, plan), { tier, ...chat }); } catch (error) {
@@ -581,7 +618,10 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       const note = (value) => { if (value !== null && value < GOOD_ENOUGH) manifest.qaNote = `${manifest.qaNote ?? ''}第 ${index + 1} 句口播有个别字可能不够清楚，画面上的字幕是准确的。`; };
       note(score);
       if (!old || !chat) chat = lite || !shot.chatUrl ? null : { chatUrl: shot.chatUrl, owner: shot.owner };
-      if (!index && !before) await filmAhead(file);
+      if (!index && !pictured) {
+        await ffmpeg(['-ss', '0.4', '-i', file, '-frames:v', '1', '-q:v', '2', at('host.jpg')], output);
+        if (!before) await filmAhead(file);
+      }
       const speech = await heard(file, name);
       if (!speech.length) throw new Error(`flow_no_speech:${name}`);
       const take = { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) };
@@ -589,7 +629,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       if (later) checks.push(settled((async () => {
         await scoring(async () => { take.score = await timed('check', () => tools.score(file, segment.line, at(name))); });
         // A clip that began a conversation can be filmed once more by itself.
-        if (!extended && take.score !== null && take.score < GOOD_ENOUGH) redo.push({ take, name, fresh, own, segment });
+        if (!extended && take.score !== null && take.score < GOOD_ENOUGH) redo.push({ take, name, fresh: again, own, segment });
         else note(take.score);
         take.note = note;
       })()));

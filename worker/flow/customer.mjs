@@ -38,7 +38,14 @@ export function memoryOf(root, customer) {
         ...films.slice(-3).filter((film) => film.hook).map((film) => `Opening line already used, write a different one: ${film.hook}`)];
     },
     async film(job) { return job ? (await read()).films.find((film) => film.job === job) ?? null : null; },
-    async shop(shop) { const memory = await read(); if (shop) { memory.shop = shop; await save(memory); } return memory.shop; },
+    /** Own photos and clips of the shop; the newest 12 stay, the same file only once. */
+    async shop(items) {
+      const memory = await read();
+      if (items?.length) { memory.shop = [...(memory.shop ?? []).filter((old) => !items.some((item) => item.mark === old.mark)), ...items].slice(-12); await save(memory); }
+      return memory.shop ?? [];
+    },
+    /** Her picture and description from this customer's last film. */
+    async host() { const last = (await read()).films.at(-1); return last?.presenter ? { picture: path.join(last.folder, 'host.jpg'), presenter: last.presenter } : null; },
     async remember({ job, folder, plan, points, lasting = [], request = null }) {
       const memory = await read();
       for (const text of lasting) {
