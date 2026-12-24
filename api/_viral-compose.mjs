@@ -185,16 +185,24 @@ export async function coverBase(shot, output, cut = null) {
     return `<polygon points="540,960 ${point(index * 15)} ${point(index * 15 + 6)}" fill="#fff" fill-opacity=".28"/>`;
   }).join('');
   const back = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFB21E"/><stop offset="1" stop-color="#FF7A1A"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/>${rays}</svg>`);
-  const person = await sharp(cutout).trim({ threshold: 1 }).resize({ height: 1340, width: 1040, fit: 'inside' }).extend({ top: 34, bottom: 0, left: 34, right: 34, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+  // Where she runs out of the still, that straight edge goes off the poster too.
+  const still = await sharp(cutout).metadata();
+  const { info: seen } = await sharp(cutout).trim({ threshold: 1 }).toBuffer({ resolveWithObject: true });
+  const cutLeft = -(seen.trimOffsetLeft ?? 0) <= 2;
+  const cutRight = still.width + (seen.trimOffsetLeft ?? 0) - seen.width <= 2;
+  const person = await sharp(cutout).trim({ threshold: 1 }).resize(cutLeft && cutRight ? { width: W + 16 } : { height: 1340, width: 1040, fit: 'inside' }).extend({ top: 34, bottom: 0, left: 34, right: 34, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
   const { width, height } = await sharp(person).metadata();
   // White sticker edge: grow the cut-out's alpha and fill it with white.
   const { data: mask } = await sharp(person).extractChannel('alpha').blur(9).raw().toBuffer({ resolveWithObject: true });
   const sticker = Buffer.alloc(width * height * 4, 255);
   for (let index = 0; index < width * height; index += 1) sticker[index * 4 + 3] = Math.max(0, Math.min(255, (mask[index] - 14) * 12));
   const edge = await sharp(sticker, { raw: { width, height, channels: 4 } }).png().toBuffer();
-  const left = Math.max(0, Math.round((W - width) / 2) - 70);
-  const top = Math.max(0, H - height);
-  await sharp(back).composite([{ input: edge, left, top }, { input: person, left, top }]).png().toFile(output);
+  const left = cutLeft ? -42 : cutRight ? W - width + 42 : Math.max(0, Math.round((W - width) / 2) - 70);
+  // Her head stays below the headline; a taller picture loses its lower end.
+  const top = Math.max(H - 1374, H - height);
+  const part = { left: Math.max(0, -left), top: 0, width: Math.min(width - Math.max(0, -left), W - Math.max(0, left)), height: Math.min(height, H - top) };
+  const layers = await Promise.all([edge, person].map(async (layer) => ({ input: await sharp(layer).extract(part).png().toBuffer(), left: Math.max(0, left), top })));
+  await sharp(back).composite(layers).png().toFile(output);
 }
 
 /** Dark, blurred still from the shoot, so text screens belong to the same film. */

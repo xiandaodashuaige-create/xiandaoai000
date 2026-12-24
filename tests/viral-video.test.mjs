@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { generateShot, geminiErrorCode, speak } from '../api/_gemini-media.mjs';
 import { tidyPlan, alignBeats, wordEdges, beatTimes, makePlan, planProblems, presenterPrompt, secondsFor, speechProblem } from '../api/_viral-plan.mjs';
 import sharp from 'sharp';
+import { mkdtemp } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { assText, buildTimeline, cutOut, createSheet } from '../api/_viral-compose.mjs';
 import { createLedger, fullVideoEnabled, renderFullVideo } from '../api/_viral-video.mjs';
 import { fullVideoFor } from '../api/video-worker.mjs';
@@ -271,4 +274,19 @@ test('slips that need no judgement are fixed without asking the writer again', a
   assert.ok(beats.every((beat) => beat.text.length <= 12 && !beat.big));
   assert.equal(fixed.segments[1].beats[0].visual.kind, 'presenter');
   assert.deepEqual(Object.keys(fixed.broll), ['b1', 'b2', 'b3']);
+});
+
+test('a presenter cut off by the edge of the still runs off the cover, and her head stays below the headline', async () => {
+  const { coverBase } = await import('../api/_viral-compose.mjs');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cover-'));
+  const still = path.join(dir, 'cut.png');
+  const body = await sharp({ create: { width: 700, height: 1500, channels: 4, background: { r: 20, g: 60, b: 200, alpha: 1 } } }).png().toBuffer();
+  const pixel = async (x, y) => { const { data } = await sharp(path.join(dir, 'out.png')).extract({ left: x, top: y, width: 1, height: 1 }).removeAlpha().raw().toBuffer({ resolveWithObject: true }); return data[2] > 150 && data[0] < 60; };
+  await sharp({ create: { width: 1080, height: 1920, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input: body, left: 380, top: 420 }]).png().toFile(still);
+  await coverBase(still, path.join(dir, 'out.png'), still);
+  assert.equal(await pixel(1079, 1500), true, 'no straight edge inside the poster');
+  await sharp({ create: { width: 700, height: 1920, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input: body, left: 0, top: 420 }]).png().toFile(still);
+  await coverBase(still, path.join(dir, 'out.png'), still);
+  assert.equal(await pixel(0, 1500) && await pixel(1079, 1500), true);
+  assert.equal(await pixel(540, 500), false, 'the headline keeps its place');
 });
