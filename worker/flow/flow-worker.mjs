@@ -180,7 +180,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const log = (text) => { const line = `${new Date().toISOString()} ${String(text).replace(/\S+@\S+/g, '<mail>')}`; console.log(line); };
   const config = read(path.join(runner, 'config.json'), {});
   // The public key of the video system is in the earlier worker on this computer.
-  const key = process.env.VIDEO_AGENT_KEY || config.supabaseKey || readFileSync(path.join(runner, 'flow-worker.mjs'), 'utf8').match(/const KEY = '([^']+)'/)?.[1];
+  // A newer computer has no earlier worker; the same public key is in this repository.
+  const publicKey = (file, form) => { try { return readFileSync(file, 'utf8').match(form)?.[1]; } catch { return null; } };
+  const key = process.env.VIDEO_AGENT_KEY || config.supabaseKey || publicKey(path.join(runner, 'flow-worker.mjs'), /const KEY = '([^']+)'/)
+    || publicKey(path.join(repo, 'supabase', 'functions', 'video-agent-v0', 'index.ts'), /PUBLIC_KEY = "([^"]+)"/);
   if (!key || !(process.env.VIDEO_AGENT_ACCESS?.length >= 32)) { log('没有找到领单用的钥匙，停下'); process.exit(4); }
   const name = workerName(process.env.FLOW_WORKER_NAME);
   const main = name === 'CREAT16-FLOW-V5';
@@ -220,6 +223,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     writeFileSync(to, JSON.stringify(read(from, []).map(({ id, kind, seen, shows, looks, method, show, seconds }) => ({ id, kind, seen, shows, looks, method, show, seconds })), null, 1));
     spawnSync('gh', ['release', 'upload', 'studio5-orders', to, '--clobber', '-R', 'xiandaodashuaige-create/lulian-ai-beauty-ads'], { windowsHide: true, timeout: 60_000 });
   };
+  // The parts another shooting computer needs: programs, fonts and music, named
+  // one by one. No accounts, keys, voices, orders or films.
+  const kit = (tag) => {
+    const file = path.join(tests, `flow-kit-${tag}.zip`);
+    if (existsSync(file)) return;
+    const parts = ['flow-runner.mjs', 'package.json', 'package-lock.json', 'qa_voice.py', 'asr.py', 'assets'].filter((one) => existsSync(path.join(runner, one)));
+    if (spawnSync('tar', ['-a', '-c', '-f', file, '-C', runner, ...parts], { windowsHide: true, timeout: 120_000 }).status !== 0) throw new Error('kit_failed');
+    spawnSync('gh', ['release', 'upload', 'studio5-orders', file, '--clobber', '-R', 'xiandaodashuaige-create/lulian-ai-beauty-ads'], { windowsHide: true, timeout: 180_000 });
+  };
   const inventory = (tag) => {
     const file = path.join(tests, `inventory-${tag}.json`);
     if (existsSync(file)) return;
@@ -251,6 +263,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // Nothing ordered: an internal test asked for by Claude, inside its own limits.
     const wanted = read(path.join(HERE, 'test-request.json'));
     if (main && /^[a-z0-9-]{1,40}$/.test(wanted?.inventory ?? '')) try { inventory(wanted.inventory); } catch (error) { log(`inventory ${error.message}`); }
+    if (main && /^[a-z0-9-]{1,40}$/.test(wanted?.kit ?? '')) try { kit(wanted.kit); } catch (error) { log(error.message); }
     if (main && /^lulian-\d{1,3}$/.test(wanted?.lookedAt ?? '')) lookedAt(wanted.lookedAt);
     const tried = path.join(tests, 'tried.json');
     // A test is for one named computer, or for the main one; never filmed twice.
