@@ -158,8 +158,9 @@ test('language, progress words, the calls and the start-up file are right', asyn
 });
 
 test('old remarks on other posters never overrule a new film order', () => {
-  const brief = '业务说明：软件\n已学习偏好：2026-10-25 · 修改偏好：移除画面中所有人\n2026-10-26 · 价格由 RM98 改成 RM108\n硬规则：只能读取当前项目\n\n【本次制作需求】\n真人主播出镜';
+  const brief = '业务说明：软件\n禁止出现：Owner hard constraint (avoid): 唔好有人\n已学习偏好：2026-10-25 · 修改偏好：移除画面中所有人\n2026-10-26 · 价格由 RM98 改成 RM108\n硬规则：只能读取当前项目\n\n【本次制作需求】\n真人主播出镜\n不能出现：不要价格\n\n[Audience & Outcome Insights — reference only]\n- 旧偏好';
   const words = ownWords(brief);
+  assert.ok(!words.includes('唔好有人') && !words.includes('旧偏好') && words.includes('不能出现：不要价格'));
   assert.ok(!words.includes('移除画面中所有人') && !words.includes('RM108'));
   assert.ok(words.includes('业务说明：软件') && words.includes('硬规则：') && words.includes('真人主播出镜'));
   assert.equal(ownWords('只有一句话'), '只有一句话');
