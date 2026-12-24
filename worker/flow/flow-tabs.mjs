@@ -19,6 +19,18 @@ export function turnstile() {
   return (work) => { const mine = last.then(work, work); last = mine.catch(() => {}); return mine; };
 }
 
+/** The innermost thing on the page that reads just "Approve", whatever it is made of. */
+async function approveByWords(page) {
+  const found = await page.evaluateHandle(() => {
+    const all = [];
+    const walk = (root) => { for (const one of root.querySelectorAll('*')) { all.push(one); if (one.shadowRoot) walk(one.shadowRoot); } };
+    walk(document);
+    const reads = (one) => /^(check\s*)?(批准|核准|Approve)$/i.test((one.innerText || '').trim()) && one.getClientRects().length > 0;
+    return all.filter(reads).filter((one) => ![...one.children].some(reads)).at(-1) ?? null;
+  }).catch(() => null);
+  return found?.asElement() ?? null;
+}
+
 /** Prices named in a text, in the Chinese and the English page. */
 export function pricesIn(text) {
   return [...text.matchAll(/消耗\s*(\d+)\s*个点数|(\d+)\s*(?:个点数|個點數|點數|(?:Flow |AI )?credits?\b)/gi)].map((match) => Number(match[1] ?? match[2]));
@@ -93,6 +105,8 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
   const settle = async (page) => {
     for (let i = 0; i < 6; i += 1) {
       const skip = page.getByRole('button', { name: /^(跳过|略過|Skip|知道了|Got it|关闭|Close|Dismiss)$/i }).first();
+      // News about Flow itself, shown once to an account; nothing to agree to.
+      if (await shown(page.getByText('View all changelogs').first())) { await page.keyboard.press('Escape').catch(() => {}); await rest(page, 500); }
       if (await shown(skip)) await skip.click({ force: true }).catch(() => {});
       else if (await page.locator('.walkthrough-click-shield').count().catch(() => 0)) await page.keyboard.press('Escape').catch(() => {});
       else break;
@@ -196,7 +210,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
   /** Leaves what the pages said and looked like, without the account name. */
   const explain = async (page, media, error, folder) => {
     const buttons = await page.$$eval('button, [role="button"], a, [contenteditable="true"], textarea', (all) => all.map((one) => `${one.tagName} ${one.getAttribute('aria-label') ?? ''} | ${(one.innerText || one.getAttribute('placeholder') || '').replace(/\s+/g, ' ').slice(0, 60)}`).slice(0, 120)).catch(() => []);
-    const report = [error.code, error.message, page.url(), '--- buttons', ...buttons, '--- page', (await bodyOf(page)).slice(-3000), '--- media', media?.url() ?? '', media ? (await bodyOf(media)).slice(-1500) : ''].join('\n');
+    const report = [error.code, error.message, page.url(), '--- buttons', ...buttons, '--- approve', ...await page.$$eval('*', (all) => all.filter((one) => /^(check\s*)?(批准|核准|Approve)$/i.test((one.innerText || '').trim())).map((one) => one.outerHTML.replace(/\s+/g, ' ').slice(0, 400)).slice(-3)).catch(() => []), '--- page', (await bodyOf(page)).slice(-3000), '--- media', media?.url() ?? '', media ? (await bodyOf(media)).slice(-1500) : ''].join('\n');
     writeFileSync(path.join(folder, 'why.txt'), report.replace(/[\w.+-]+@[\w.-]+/g, '<mail>'));
     if (media) await media.screenshot({ path: path.join(folder, 'why-media.png') }).catch(() => {});
     await page.screenshot({ path: path.join(folder, 'why.png') }).catch(() => {});
@@ -248,8 +262,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
         for (const at of [page, media]) {
           const button = at.locator('button, [role="button"], [role="menuitem"], [role="option"]').filter({ hasText: /^\s*(check\s*)?(批准|核准|Approve|Confirm)\s*$/i }).last();
           // Not always a real button on the page; the words are the same.
-          const words = at.getByText(/^\s*(批准|核准|Approve)\s*$/i).last();
-          const found = await shown(button) ? button : await shown(words) ? words : null;
+          const found = await shown(button) ? button : await approveByWords(at);
           if (found) { yes = found; where = at; break; }
         }
         const text = await bodyOf(page);
