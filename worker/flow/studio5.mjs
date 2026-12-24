@@ -306,6 +306,20 @@ export function localTools(runner, { customer, market }) {
       await command(python, [path.join(runner, 'qa_voice.py'), clip, script, report]);
       return (await readJson(report, null))?.perLine?.[0] ?? null;
     },
+    /** All lines in one go: the checker's model is loaded once, not once per line. */
+    async scoreAll(clips, lines, folder) {
+      if (!(await exists(python))) return null;
+      await mkdir(folder, { recursive: true });
+      const joined = path.join(folder, 'all.wav');
+      const inputs = clips.flatMap((clip) => ['-i', clip]);
+      await ffmpeg([...inputs, '-filter_complex', `${clips.map((_, index) => `[${index}:a]aresample=16000,aformat=channel_layouts=mono,apad=pad_dur=1.2[a${index}]`).join(';')};${clips.map((_, index) => `[a${index}]`).join('')}concat=n=${clips.length}:v=0:a=1[a]`, '-map', '[a]', joined], folder);
+      const script = path.join(folder, 'line.json');
+      const report = path.join(folder, 'voice.json');
+      await writeFile(script, JSON.stringify(lines));
+      await command(python, [path.join(runner, 'qa_voice.py'), joined, script, report]);
+      const scores = (await readJson(report, null))?.perLine;
+      return Array.isArray(scores) && scores.length === lines.length ? scores : null;
+    },
     async voice(text, output) {
       const config = await readJson(path.join(runner, 'config.json'), {});
       const sample = config.voiceRef || process.env.FLOW_VOICE_SAMPLE;
@@ -537,6 +551,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let restarts = 0;
     const checks = [];
     const redo = [];
+    const together = [];
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
     const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')] });
@@ -571,6 +586,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
           if (!chat && !before) { await Promise.all(ahead.values()); ahead.clear(); pictured = false; for (let next = index + 1; next < plan.segments.length; next += 1) await rename(at(`A${next + 1}`, 'clip.json'), at(`A${next + 1}`, 'clip-old.json')).catch(() => {}); }
         }
       }
+      const shotTogether = Boolean(shot);
       const again = shot ? () => fromPicture(segment, index) : fresh;
       if (shot) { /* filmed side by side */ } else if (old) shot = await clip(name, old, { tier });
       else if (extended) {
@@ -626,14 +642,27 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       if (!speech.length) throw new Error(`flow_no_speech:${name}`);
       const take = { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) };
       takes.push(take);
-      if (later) checks.push(settled((async () => {
-        await scoring(async () => { take.score = await timed('check', () => tools.score(file, segment.line, at(name))); });
+      const verdict = () => {
         // A clip that began a conversation can be filmed once more by itself.
         if (!extended && take.score !== null && take.score < GOOD_ENOUGH) redo.push({ take, name, fresh: again, own, segment });
         else note(take.score);
-        take.note = note;
-      })()));
+      };
+      take.note = note;
+      const alone = () => scoring(async () => { take.score = await timed('check', () => tools.score(file, segment.line, at(name))); });
+      // Lines that arrive together are checked together at the end.
+      if (later && shotTogether && tools.scoreAll) together.push({ take, file, line: segment.line, verdict, alone });
+      else if (later) checks.push(settled(alone().then(verdict)));
     }
+    if (together.length) checks.push(settled((async () => {
+      let scores = null;
+      await scoring(async () => { scores = await timed('check', () => tools.scoreAll(together.map((one) => one.file), together.map((one) => one.line), at('check'))).catch(() => null); });
+      for (const [index, one] of together.entries()) {
+        if (scores) one.take.score = scores[index];
+        // One low mark in a joined recording may be the joining: hear that line by itself.
+        if (!scores || one.take.score < GOOD_ENOUGH) await one.alone();
+        one.verdict();
+      }
+    })()));
     await Promise.all(checks);
     for (const { take, name, fresh, own, segment } of redo.filter((one) => takes.includes(one.take))) {
       await rename(at(name, 'clip.json'), at(name, 'clip-first.json')).catch(() => {});
@@ -669,6 +698,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if ((job.market ?? 'MY') !== 'MY') { console.error('studio5 只支持普通话（MY）'); process.exit(2); }
   // Internal tests name an earlier test run instead of a folder.
   if (/^[a-z0-9-]{1,40}$/.test(job.previousRun ?? '')) job.previous = path.join(path.resolve(process.argv[3]), '..', job.previousRun);
+  if (/^[a-z0-9-]{1,40}$/.test(job.hostRun ?? '')) {
+    const earlier = path.join(path.resolve(process.argv[3]), '..', job.hostRun);
+    const { presenter } = await readJson(path.join(earlier, 'plan.json'), {});
+    if (presenter) { job.host = { picture: path.join(earlier, 'host.jpg'), presenter }; job.preferences = [...job.preferences ?? [], `Usual presenter: copy this text word for word into "presenter" unless the customer asks for someone else: ${presenter}`]; }
+  }
   const customer = String(job.customer ?? 'default').replace(/[^\w-]/g, '_');
   const manifest = await flowVideo(job, path.resolve(process.argv[3]), localTools(runner, { customer, market: 'MY' }));
   console.log('v5 工单结束：', manifest.status, manifest.deliverable ?? manifest.error, '总点数', manifest.totalPoints);

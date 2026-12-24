@@ -95,6 +95,14 @@ test('changing the cover films nothing, changing one line films that line with t
   assert.equal(shots.slice(known).filter((shot) => shot.images).length, 4);
   assert.equal(shots.length, known + filmed);
   shots.length = known;
+  // Lines that arrive together are heard in one pass; a low mark is heard again alone.
+  const heardAlone = [];
+  const batch = { ...tools(), scoreAll: async (clips, lines) => { assert.equal(clips.length, 4); return lines.map((_, index) => (index === 2 ? 0.4 : 1)); }, score: async (_file, line) => { heardAlone.push(line); return 0.97; } };
+  const quick = await flowVideo({ ...base, plan: approved, host: { picture: path.join(first, 'host.jpg'), presenter: approved.presenter } }, path.join(root, 'v5b'), batch, quiet);
+  assert.equal(quick.status, 'DONE', quick.error);
+  assert.deepEqual(quick.voiceScores, [1, 1, 0.97, 1]);
+  assert.deepEqual(heardAlone, [approved.segments[2].line]);
+  shots.length = known;
   // Another presenter asked for: her own first line comes first, then the rest side by side.
   await flowVideo({ ...base, plan: approved, host: { picture: path.join(first, 'host.jpg'), presenter: 'someone else' } }, path.join(root, 'v6'), tools(), quiet);
   assert.equal(shots.slice(known).filter((shot) => shot.images).length, 3);

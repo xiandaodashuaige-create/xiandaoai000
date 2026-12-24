@@ -33,7 +33,7 @@ export function memoryOf(root, customer) {
       const { preferences, films } = await read();
       const last = films.at(-1);
       return [...preferences.map((item) => item.text).reverse(),
-        ...(last?.presenter ? [`Usual presenter, keep unless asked otherwise: ${last.presenter}`] : []),
+        ...(last?.presenter ? [`Usual presenter: copy this text word for word into "presenter" unless the customer asks for someone else: ${last.presenter}`] : []),
         ...(last?.style ? [`Last film's style: ${last.style}`] : []),
         ...films.slice(-3).filter((film) => film.hook).map((film) => `Opening line already used, write a different one: ${film.hook}`)];
     },
