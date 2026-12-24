@@ -116,12 +116,12 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
   };
   const signedIn = (page) => { if (/accounts\.google\.com/.test(page.url())) throw fault('NOT_LOGGED_IN', 'not signed in'); };
   const account = async (page) => {
-    const label = await page.locator('[aria-label*="Google 账号"], [aria-label*="Google Account"]').first().getAttribute('aria-label', { timeout: 15_000 }).catch(() => '') || '';
+    const label = await page.locator('[aria-label*="Google 账号"], [aria-label*="Google 帳"], [aria-label*="Google Account"]').first().getAttribute('aria-label', { timeout: 15_000 }).catch(() => '') || '';
     return label.match(/\(([^)]+@[^)]+)\)/)?.[1] ?? (await bodyOf(page)).match(/[\w.+-]+@gmail\.com/)?.[0] ?? null;
   };
   const check = async (page) => {
     const found = await account(page);
-    if (found?.toLowerCase() !== email.toLowerCase()) throw fault('WRONG_ACCOUNT', 'this Chrome holds another account');
+    if (found?.toLowerCase() !== email.toLowerCase()) throw fault('WRONG_ACCOUNT', found ? 'this Chrome holds another account' : 'could not read which account this Chrome holds');
   };
   const newProject = (page) => alone(async () => {
     await enter(page);

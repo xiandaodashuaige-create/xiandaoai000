@@ -7,7 +7,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { access, copyFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { access, appendFile, copyFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -142,6 +142,7 @@ export function localTools(runner, { customer, market }) {
   // is switched off (FLOW_TABS=0), the older one-at-a-time runner does the work.
   let tabs = null;
   const tabsWork = Boolean(profiles.length) && process.env.FLOW_TABS !== '0';
+  const signedOut = new Set(); // no account at all in it, so no use to any account
   let broken = null; // opening failed twice: say so at once instead of trying for every clip
   const saving = turnstile();
   const runnerTurn = turnstile();
@@ -150,12 +151,24 @@ export function localTools(runner, { customer, market }) {
     if (tabs?.owner === owner) return tabs;
     if (tabs) { await tabs.close(); tabs = null; }
     const { chromium } = createRequire(path.join(runner, 'package.json'))('playwright');
+    // Which Chrome said what, without account names: "wrong account" and "not
+    // signed in" need different things from the owner.
+    const tried = [];
+    const account = accounts.findIndex((item) => item === email) + 1;
+    const note = (profile, text) => { tried.push(`account ${account} | Chrome ${profiles.indexOf(profile) + 1} | ${text}`); };
+    const record = () => appendFile(path.join(folder, 'why-accounts.txt'), `${tried.join('\n')}\n`).catch(() => {});
     for (const profile of profileOf.has(owner) ? [profileOf.get(owner)] : profiles) {
-      if (!(await exists(profile))) continue;
+      if (signedOut.has(profile)) continue;
+      if (!(await exists(profile))) { note(profile, 'no such folder'); continue; }
       const chrome = await openChrome({ chromium, profile, downloads: path.join(os.tmpdir(), 'studio5-downloads') });
       const found = flowTabs({ ...chrome, email, log: (text) => console.log(text) });
-      try { await found.verify(folder); } catch (error) {
+      // Keep the picture of the first Chrome, the one meant for this account.
+      const proof = await exists(path.join(folder, 'why.txt')) ? null : folder;
+      try { await found.verify(proof); } catch (error) {
         await chrome.close();
+        note(profile, `${error.code ?? 'ERROR'}: ${String(error.message).split('\n')[0].slice(0, 100)}`);
+        if (error.code === 'NOT_LOGGED_IN') signedOut.add(profile);
+        if (!['WRONG_ACCOUNT', 'NOT_LOGGED_IN'].includes(error.code)) await record();
         if (['WRONG_ACCOUNT', 'NOT_LOGGED_IN'].includes(error.code)) continue;
         throw error;
       }
@@ -163,6 +176,7 @@ export function localTools(runner, { customer, market }) {
       tabs = { ...found, owner };
       return tabs;
     }
+    await record();
     return null;
   });
   return {
