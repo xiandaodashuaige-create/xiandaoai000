@@ -160,7 +160,8 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
     const whys = [];
     for (let attempt = 1; attempt <= 6; attempt += 1) {
       // One attempt per turn: a clip that will not come must not hold up the others.
-      const file = await alone(() => fetchNewest(page, folder, attempt).catch(async (error) => {
+      // Reading the page's own player touches nothing shared, so it needs no turn.
+      const file = await (attempt % 3 === 1 ? (work) => work() : alone)(() => fetchNewest(page, folder, attempt).catch(async (error) => {
         whys.push(String(error.message).split('\n').slice(0, 1).join('').slice(0, 70));
         log(`下载第 ${attempt} 次没成功：${whys.at(-1)}`);
         // What was on the screen at that moment, before anything is reloaded.
@@ -185,13 +186,16 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
     await tile.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
     await page.mouse.move(2, 2).catch(() => {}); // the buttons only show when the pointer arrives
     await tile.hover({ timeout: 6000 });
-    // Every third try reads the clip straight from the page's own player.
-    if (attempt % 3 === 2) {
+    // First straight from the page's own player: seconds, where the menu often
+    // ends without any file. The menu stays as the second way.
+    if (attempt % 3 === 1) {
       await rest(page, 1500);
       const source = async () => page.$$eval('flow-grid-tile-container video, video', (all) => all.map((one) => one.currentSrc || one.src).filter(Boolean)[0] ?? null).catch(() => null);
       let from = await tile.locator('video').first().evaluate((one) => one.currentSrc || one.src, undefined, { timeout: 2000 }).catch(() => null);
       if (!from) { await tile.click({ timeout: 6000 }); await rest(page, 3000); from = await source(); }
       if (!from) throw new Error('no player on the page');
+      const width = await tile.locator('video').first().evaluate((one) => one.videoWidth, undefined, { timeout: 2000 }).catch(() => 0);
+      if (width && width < 700) throw new Error(`the player only has ${width} wide`);
       // The page may fetch it itself; if the video host refuses that, the browser session does.
       const inside = await page.evaluate(async (url) => { const answer = await fetch(url); if (!answer.ok) throw new Error('refused'); const data = new Uint8Array(await answer.arrayBuffer()); let text = ''; for (let i = 0; i < data.length; i += 8192) text += String.fromCharCode(...data.subarray(i, i + 8192)); return btoa(text); }, from).catch(() => null);
       const bytes = inside ? Buffer.from(inside, 'base64') : await (await context.request.get(from, { timeout: 45_000 })).body();
@@ -205,7 +209,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
       const cdp = await context.newCDPSession(page);
       await cdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: folder, eventsEnabled: true }).catch(() => {});
     }
-    const waiting = byFolder ? null : page.waitForEvent('download', { timeout: 45_000 }).catch(() => null);
+    const waiting = byFolder ? null : page.waitForEvent('download', { timeout: 20_000 }).catch(() => null);
     await tile.locator('button[aria-label="更多选项"], button[aria-label="更多選項"], button[aria-label^="More" i]').first().click({ timeout: 6000 });
     // The menu still moves while it opens, so a pointer sent at once can land on
     // the entry next to it: let it settle, then make sure the sizes are showing.
@@ -218,7 +222,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
       if (await size.waitFor({ state: 'visible', timeout: 1500 }).then(() => true, () => false)) break;
     }
     await size.click({ timeout: 4000, force: true });
-    for (let i = 0; byFolder && i < 45; i += 1) {
+    for (let i = 0; byFolder && i < 25; i += 1) {
       await sleep(1000);
       const name = readdirSync(folder).find((one) => !had.has(one) && !/\.(crdownload|tmp|png|txt|json)$/.test(one));
       if (!name || !statSync(path.join(folder, name)).size) continue;

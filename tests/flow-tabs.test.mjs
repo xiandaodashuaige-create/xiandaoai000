@@ -134,7 +134,7 @@ test('a clip whose download menu does not open is read from the player', only, a
   const at = folder();
   const made = await flow.shoot('clip-one of the day', at, { maxPoints: 5 });
   assert.equal(stats.approvals, 1);
-  assert.match(readFileSync(path.join(at, 'why-download.txt'), 'utf8'), /--- try 1/);
+  assert.ok(!existsSync(path.join(at, 'why-download.txt')), 'the first try is enough');
   assert.equal(made.status, 'DONE', JSON.stringify(made.error));
   assert.match(readFileSync(made.file, 'latin1'), /ftypclip-one of the day/);
 });
