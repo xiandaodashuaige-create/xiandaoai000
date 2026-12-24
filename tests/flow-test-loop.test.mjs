@@ -25,7 +25,7 @@ test('the test loop stops at the approved points, run and time limits', () => {
 test('the status line says where a run is, and carries no account or path', () => {
   const line = statusLine('shooting', { run: 'lash-3', spent: 48, now: new Date('2026-12-23T12:00:00Z'),
     manifest: { steps: [{ step: 'plan' }, { step: 'A1', account: 'a@b.com', file: 'D:/x' }] } });
-  assert.equal(line, '2026-12-23T12:00:00.000Z | shooting | run=lash-3 | points=48/1000 | steps=2 | last=A1');
+  assert.equal(line, '2026-12-23T12:00:00.000Z | shooting | run=lash-3 | points=48/6000 | steps=2 | last=A1');
 });
 test('the loop reports when it starts, shoots and fails, even if gh is broken', { skip: process.platform === 'win32' }, () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'loop-'));
@@ -60,13 +60,13 @@ test('files still arrive when the file host is blocked, and a newer loop takes o
   writeFileSync(path.join(copy, 'test-request.json'), '{"run":"t-2","brief":"lash"}');
   writeFileSync(path.join(copy, 'studio5.mjs'), `import fs from 'node:fs'; const out = process.argv[3]; fs.mkdirSync(out, { recursive: true });
     for (const name of ['final.mp4', 'cover.jpg', 'plan.json']) fs.writeFileSync(out + '/' + name, name);
-    fs.writeFileSync(out + '/manifest.json', JSON.stringify({ status: 'DONE', steps: [], totalPoints: 990 }));`);
+    fs.writeFileSync(out + '/manifest.json', JSON.stringify({ status: 'DONE', steps: [], totalPoints: 5990 }));`);
   // The first pull brings a changed loop; it must replace the running one.
   fake('git', `[ -f ${root}/pulled ] || { touch ${root}/pulled; echo '// newer' >> ${loop}; }`);
   fake('gh', `echo "$@" >> ${log}\ncase "$*" in *"release upload"*) exit 1;; *git/blobs*) echo ${'a'.repeat(40)};; esac`);
   const said = execFileSync(process.execPath, [loop, path.join(root, 'out')], { env: { ...process.env, PATH: `${root}:${process.env.PATH}` }, encoding: 'utf8', timeout: 30_000 });
   assert.match(said, /自动换成新版/);
-  assert.match(said, /再拍会超过/); // 990 points used: the limit still holds
+  assert.match(said, /再拍会超过/); // 5990 points used: the limit still holds
   assert.match(readFileSync(log, 'utf8'), new RegExp(`final\\.mp4=${'a'.repeat(40)}`));
 });
 test('the sign-in window opens on the screen, before filming, and filming goes on after it closes', { skip: process.platform === 'win32' }, () => {
@@ -79,7 +79,7 @@ test('the sign-in window opens on the screen, before filming, and filming goes o
   writeFileSync(path.join(root, 'out', 't-0', 'manifest.json'), '{"status":"FAILED","error":"flow_account_not_logged_in"}');
   writeFileSync(path.join(copy, 'test-request.json'), '{"run":"t-1","brief":"lash"}');
   writeFileSync(path.join(copy, 'studio5.mjs'), `import fs from 'node:fs'; fs.appendFileSync('${log}', 'filming\\n'); fs.mkdirSync(process.argv[3], { recursive: true });
-    fs.writeFileSync(process.argv[3] + '/manifest.json', JSON.stringify({ status: 'DONE', steps: [], totalPoints: 990 }));`);
+    fs.writeFileSync(process.argv[3] + '/manifest.json', JSON.stringify({ status: 'DONE', steps: [], totalPoints: 5990 }));`);
   fake('git', 'exit 0'); fake('gh', 'exit 1');
   fake('chrome', `echo "chrome $@" >> ${log}`);
   execFileSync(process.execPath, [path.join(copy, 'test-loop.mjs'), path.join(root, 'out')],
