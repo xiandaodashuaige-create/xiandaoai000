@@ -48,6 +48,10 @@ const looks = (people) => (/Chinese/i.test(people) ? '（东亚华人面孔）' 
 export const presenterText = (plan, segment, lite = false) => [...(lite ? [LITE] : []),
   `${ASK}主播：${plan.presenter}，衣领夹着小麦克风。地点：${segment.setting}。状态：${segment.mood}。正面对着镜头，一开始就说话，${styleOf(plan).say}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
+/** The same person from her picture, so her lines can be filmed side by side. */
+export const likeText = (plan, segment) => [
+  `${ASK}主播就是参考图里的这个人：同样的脸、发型、衣服和领夹麦。地点和参考图一样。状态：${segment.mood}。正面对着镜头，一开始就说话，${styleOf(plan).say}。`,
+  `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
 export const extendText = (segment, plan = {}) => [
   `把刚才这段视频向后延长 8 秒，直接生成，不要提问。同一个人、同样的脸、发型、衣服和领夹麦，继续对着镜头说话，${plan.style && plan.style !== 'lively' ? styleOf(plan).say : '语速快、有激情'}。状态：${segment.mood}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
@@ -217,7 +221,7 @@ export function localTools(runner, { customer, market }) {
       }
       throw new Error(`flow_plan_writer_failed:${(last.stderr || last.stdout).slice(-200)}`);
     },
-    async shoot(prompt, folder, { maxPoints, timeoutMs, chatUrl, owner: chatOwner, lane = 0 } = {}) {
+    async shoot(prompt, folder, { maxPoints, timeoutMs, images, chatUrl, owner: chatOwner, lane = 0 } = {}) {
       if (!accounts.length) accounts.push(...list((await readJson(path.join(runner, 'config.json'), {})).flowEmail));
       if (!accounts.length) throw new Error('flow_account_not_configured');
       const file = path.join(folder, 'prompt.txt');
@@ -246,7 +250,7 @@ export function localTools(runner, { customer, market }) {
             if (!open) { skipped.set(owner, null); continue; }
             // Every lane keeps its own project, so clips can not be mixed up.
             const project = lane ? state.lanes?.[lane] : state.projectUrl;
-            result = await open.shoot(prompt, folder, { maxPoints, ...(timeoutMs ? { timeoutMs } : {}), chat: chatUrl, project });
+            result = await open.shoot(prompt, folder, { maxPoints, ...(timeoutMs ? { timeoutMs } : {}), ...(images ? { images } : {}), chat: chatUrl, project });
             if (result.projectUrl && !project) await saving(async () => {
               const now = await readJson(stateFile, {});
               if (lane) now.lanes = { ...now.lanes, [lane]: result.projectUrl }; else now.projectUrl ??= result.projectUrl;
@@ -364,7 +368,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
   // A clip already paid for is used again when the same job is restarted.
   const used = new Set();
   let pending = 0;
-  const clip = async (name, prompt, { tier = 'lite', chatUrl, owner, lane } = {}) => {
+  const clip = async (name, prompt, { tier = 'lite', chatUrl, owner, lane, images } = {}) => {
     log(`开始 ${name}`);
     const folder = at(name);
     await mkdir(folder, { recursive: true });
@@ -385,7 +389,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       // Clips being filmed side by side have not reported their price yet.
       pending += POINTS[tier];
       let result;
-      try { result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], timeoutMs: (tier === 'lite' ? 4 : 7) * 60_000, chatUrl, owner, lane })); } finally { pending -= POINTS[tier]; }
+      try { result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], timeoutMs: (tier === 'lite' ? 4 : 7) * 60_000, chatUrl, owner, lane, ...(images ? { images } : {}) })); } finally { pending -= POINTS[tier]; }
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
       why = code ? String(result.error?.message ?? '').slice(0, 160) : '';
@@ -465,7 +469,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
 
     await mkdir(at('ready'), { recursive: true });
     // A change of words on the cover or the closing card needs no camera at all.
-    const lines = plan.segments.map((segment) => [extendText(segment, plan), presenterText(plan, segment, job.presenterTier === 'lite')]);
+    const lines = plan.segments.map((segment) => [likeText(plan, segment), extendText(segment, plan), presenterText(plan, segment, job.presenterTier === 'lite')]);
     const allKept = lines.every((texts) => texts.some((text) => kept.has(text))) && [...Object.values(plan.broll).map((scene) => sceneText(plan, scene)), coverText(plan)].every((text) => kept.has(text));
     const faults = allKept ? [] : await timed('ready', async () => (await tools.ready?.(at('ready'))) ?? []);
     if (faults.length) throw new Error(faults.join(' + '));
@@ -494,6 +498,17 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let restarts = 0;
     const checks = [];
     const redo = [];
+    // Her other lines, filmed side by side from her picture once she exists.
+    const ahead = new Map();
+    const filmAhead = async (file) => {
+      if (lite || (tools.lanes ?? 1) < 3 || lines.slice(1).every((texts) => texts.some((text) => kept.has(text)))) return;
+      const picture = at('host.jpg');
+      await ffmpeg(['-ss', '0.4', '-i', file, '-frames:v', '1', '-q:v', '2', picture], output);
+      plan.segments.forEach((segment, index) => {
+        if (!index || lines[index].some((text) => kept.has(text))) return;
+        ahead.set(index, settled(clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: 2 + index, images: [picture] })));
+      });
+    };
     startBeside();
     for (let index = 0; index < plan.segments.length; index += 1) {
       const segment = plan.segments[index];
@@ -502,7 +517,15 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       const old = lines[index].find((text) => kept.has(text));
       const extended = !old && !lite && Boolean(chat?.chatUrl);
       let shot;
-      if (old) shot = await clip(name, old, { tier });
+      const waiting = ahead.get(index);
+      ahead.delete(index);
+      if (waiting) {
+        try { shot = (await waiting).get(); } catch (error) {
+          if (/^flow_(no_points|points_limit)/.test(error.message)) throw error;
+          manifest.notes.push(`${name} 照定妆照同时拍没成功，改为接着拍：${error.message}`);
+        }
+      }
+      if (shot) { /* filmed side by side */ } else if (old) shot = await clip(name, old, { tier });
       else if (extended) {
         try { shot = await clip(name, extendText(segment, plan), { tier, ...chat }); } catch (error) {
           if (/:ACCOUNT_CHANGED(:|$)/.test(error.message) && restarts < 2) {
@@ -548,6 +571,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       const note = (value) => { if (value !== null && value < GOOD_ENOUGH) manifest.qaNote = `${manifest.qaNote ?? ''}第 ${index + 1} 句口播有个别字可能不够清楚，画面上的字幕是准确的。`; };
       note(score);
       if (!old || !chat) chat = lite || !shot.chatUrl ? null : { chatUrl: shot.chatUrl, owner: shot.owner };
+      if (!index && !before) await filmAhead(file);
       const speech = await heard(file, name);
       if (!speech.length) throw new Error(`flow_no_speech:${name}`);
       const take = { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) };

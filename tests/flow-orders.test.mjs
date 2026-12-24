@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { makePlan, mergeRevision, revisePlan } from '../api/_viral-plan.mjs';
 import { extendText, flowVideo, presenterText } from '../worker/flow/studio5.mjs';
 import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
-import { marketOf, orderToJob, serve, stageOf, system } from '../worker/flow/flow-worker.mjs';
+import { marketOf, orderToJob, ownWords, serve, stageOf, system } from '../worker/flow/flow-worker.mjs';
 import { startFile } from '../worker/flow/install.mjs';
 
 const { plan: approved, brief } = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
@@ -66,6 +66,11 @@ test('changing the cover films nothing, changing one line films that line with t
   const v1 = await flowVideo({ ...base, plan: approved }, first, tools(), quiet);
   assert.equal(v1.status, 'DONE', v1.error);
   const filmed = shots.length;
+  // Lines 2 to 4 are filmed side by side from her picture, each in its own project.
+  const beside = shots.filter((shot) => shot.images);
+  assert.equal(beside.length, 3);
+  assert.equal(new Set(beside.map((shot) => shot.lane)).size, 3);
+  assert.ok(beside.every((shot) => shot.images[0].endsWith('host.jpg') && !shot.chatUrl));
   assert.equal(filmed, 4 + Object.keys(approved.broll).length + 1);
 
   const v2 = await flowVideo({ ...base, previous: first, revision: '封面字改一下' }, path.join(root, 'v2'), tools('cover'), quiet);
@@ -150,4 +155,16 @@ test('language, progress words, the calls and the start-up file are right', asyn
   assert.match(startFile('C:\\Program Files\\nodejs\\node.exe', 'D:\\a b\\keep.mjs', 'D:\\r'), /-WindowStyle Hidden -FilePath 'C:\\Program Files\\nodejs\\node\.exe' -ArgumentList '\\"D:\\a b\\keep\.mjs\\" \\"D:\\r\\"'/);
   assert.equal((await orderToJob(order(8, { brief: '语言：粤语' }), { film: async () => null, preferences: async () => [] }, 't')).market, 'HK');
   await mkdir(await temp(), { recursive: true });
+});
+
+test('old remarks on other posters never overrule a new film order', () => {
+  const brief = '业务说明：软件\n已学习偏好：2026-10-25 · 修改偏好：移除画面中所有人\n2026-10-26 · 价格由 RM98 改成 RM108\n硬规则：只能读取当前项目\n\n【本次制作需求】\n真人主播出镜';
+  const words = ownWords(brief);
+  assert.ok(!words.includes('移除画面中所有人') && !words.includes('RM108'));
+  assert.ok(words.includes('业务说明：软件') && words.includes('硬规则：') && words.includes('真人主播出镜'));
+  assert.equal(ownWords('只有一句话'), '只有一句话');
+  // The system's fixed spa text goes; a storyboard written for this customer stays.
+  const canned = ownWords('产品：鹿联AI\n【分镜】\n选定开头：最近总觉得状态疲惫？来鹿联试试\n中间演示：干净舒适\n【生成方式】flow');
+  assert.ok(!canned.includes('疲惫') && canned.includes('产品：鹿联AI') && canned.includes('【生成方式】flow'));
+  assert.ok(ownWords('【分镜】\n选定开头：手艺好没客人？').includes('手艺好没客人'));
 });

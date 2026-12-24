@@ -150,11 +150,16 @@ export async function cutOut(shot) {
   if (key[1] < key[0] * 1.2 || key[1] < key[2] * 1.2) return null; // not a green backdrop
   let removed = 0;
   for (let index = 0; index < data.length; index += 4) {
-    const alpha = Math.max(0, Math.min(1, (chroma(index) - 0.07) / 0.07));
+    // The colour of near-black hair is noise, but a lit backdrop is never dark.
+    const dark = (0.34 - (data[index] + data[index + 1] + data[index + 2]) / sum) / 0.14;
+    const alpha = Math.max(0, Math.min(1, Math.max((chroma(index) - 0.07) / 0.07, dark)));
     if (alpha < 0.5) removed += 1;
     data[index + 3] = Math.round(alpha * 255);
     data[index + 1] = Math.min(data[index + 1], Math.max(data[index], data[index + 2]) + 6); // green spill
   }
+  // Crumbs of backdrop and pinholes vanish; the outline stays.
+  const { data: smooth } = await sharp(data, { raw: { width, height, channels: 4 } }).extractChannel(3).median(7).raw().toBuffer({ resolveWithObject: true });
+  for (let index = 0; index < width * height; index += 1) data[index * 4 + 3] = smooth[index];
   const share = removed / (width * height);
   if (share < 0.2 || share > 0.85) return null;
   return sharp(data, { raw: { width, height, channels: 4 } }).png().toBuffer();

@@ -237,6 +237,32 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
     return target;
   };
 
+  /** Gives Flow pictures to work from: the presenter's own look, or the shop's real place and devices. */
+  const attach = async (page, files) => {
+    const chips = () => page.locator('img').count().catch(() => 0);
+    const before = await chips();
+    const upload = page.locator('input[type="file"]').first();
+    let sent = await upload.count() ? await upload.setInputFiles(files).then(() => true, () => false) : false;
+    if (!sent) {
+      const chooser = page.waitForEvent('filechooser', { timeout: 20_000 }).catch(() => null);
+      const add = await page.getByRole('button', { name: /Add ingredients|添加素材|新增素材|添加元素|将.*添加到提示/i }).first().click({ timeout: 8000 }).then(() => true, () => false);
+      if (!add) throw fault('NO_UPLOAD', 'the page offers no place for a picture');
+      await rest(page, 1200);
+      const entry = page.locator('[role="menuitem"], [role="option"], [role="tab"], button').filter({ hasText: /Upload|上传|上傳/i }).last();
+      if (await shown(entry)) await entry.click({ timeout: 5000 }).catch(() => {});
+      const opened = await chooser;
+      if (opened) { await opened.setFiles(files); sent = true; }
+    }
+    if (!sent) throw fault('NO_UPLOAD', 'the page offers no place for a picture');
+    // A first upload may ask about rights to the picture; that answer is the owner's to give.
+    for (let i = 0; i < 20; i += 1) {
+      await rest(page, 1500);
+      if (await shown(page.getByText(/have the (necessary )?rights|rights to (use|upload)|你拥有|您拥有.*权利|I agree/i).first())) throw fault('NEEDS_OWNER', 'the page asks to confirm rights for uploaded pictures');
+      if (await chips() > before && !await shown(page.getByText(/Uploading|正在上传|正在上傳/i).first())) return;
+    }
+    throw fault('NO_UPLOAD', 'the picture did not arrive');
+  };
+
   const composer = (page) => page.locator('[contenteditable="true"], textarea:visible').last();
 
   /** Leaves what the pages said and looked like, without the account name. */
@@ -249,7 +275,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
   };
 
   /** Makes one clip. Never throws: the outcome has the runner's own shape. */
-  async function shoot(prompt, folder, { project = null, chat = null, maxPoints, timeoutMs = 12 * 60_000 }) {
+  async function shoot(prompt, folder, { project = null, chat = null, images = [], maxPoints, timeoutMs = 12 * 60_000 }) {
     const from = Date.now();
     const result = { status: 'RUNNING', approvals: [], startedAt: new Date().toISOString() };
     const page = await context.newPage();
@@ -290,6 +316,7 @@ export function flowTabs({ context, email, close = async () => {}, pace = 1, log
           await box.press('Enter').catch(() => {});
         }
       };
+      if (images.length) await attach(page, images);
       await send(prompt);
       result.submittedAt = new Date().toISOString();
       let last = prompt;

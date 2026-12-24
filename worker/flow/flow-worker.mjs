@@ -34,12 +34,20 @@ export function stageOf(progress) {
   return [`正在拍摄，已拍好 ${made} 个镜头`, Math.min(88, 20 + made * 8)];
 }
 
+/** The order's own words. Two things in an order are not the customer's:
+ * "已学习偏好" holds old remarks on posters of other shops ("no people in the
+ * picture"), and a storyboard the system could not write with AI is a fixed text
+ * about a spa. Either would overrule what this customer asked for. */
+export const ownWords = (brief) => String(brief ?? '')
+  .replace(/已学习偏好：[\s\S]*?(?=\n硬规则：|\n*【本次制作需求】|$)/, '')
+  .replace(/【分镜】[\s\S]*?(?=\n【|\n确认后|$)/, (board) => (/护理师细致操作过程，自然带出核心亮点|最近总觉得状态疲惫？来/.test(board) ? '' : board));
+
 /** An order as the filming engine wants it. A change reuses the customer's own earlier film. */
 export async function orderToJob(order, memory, customer) {
   const parent = order.revision_prompt ? await memory.film(order.parent_job_id) : null;
   return {
     market: marketOf(order.brief), customer, maxPoints: 200,
-    brief: parent || !order.revision_prompt ? order.brief : `${order.brief}\n\n客户对上一版的修改要求，必须做到：${order.revision_prompt}`,
+    brief: parent || !order.revision_prompt ? ownWords(order.brief) : `${ownWords(order.brief)}\n\n客户对上一版的修改要求，必须做到：${order.revision_prompt}`,
     preferences: await memory.preferences(),
     ...(parent ? { previous: parent.folder, revision: order.revision_prompt } : {}),
   };

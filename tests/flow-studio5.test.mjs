@@ -271,7 +271,7 @@ test('the ready storyboards of the test loop pass every rule', async () => {
   assert.deepEqual(planProblems(example.plan, example.brief, 28), []);
 });
 
-test('scenes and cover are filmed beside the presenter, whose own lines stay in order', { timeout: 240_000 }, async () => {
+test('scenes and cover are filmed beside the presenter, and her other lines side by side once she exists', { timeout: 240_000 }, async () => {
   const { output, tools } = await setup();
   const { shoot } = tools;
   const order = [];
@@ -288,8 +288,8 @@ test('scenes and cover are filmed beside the presenter, whose own lines stay in 
   } };
   const manifest = await flowVideo({ ...job, plan: plan() }, path.join(output, 'beside'), own, quiet);
   assert.equal(manifest.status, 'DONE', manifest.error);
-  assert.equal(most, 3);
+  assert.equal(most, 5, 'two for scenes, three for her other lines');
   assert.ok(order.indexOf('+B1') < order.indexOf('-A1'), 'scenes wait for nobody');
-  assert.ok(order.indexOf('-A1') < order.indexOf('+A2') && order.indexOf('-A2') < order.indexOf('+A3'));
+  assert.ok(order.indexOf('-A1') < order.indexOf('+A2') && order.indexOf('+A4') < order.indexOf('-A2'));
   assert.equal(closed, 1);
 });
