@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import ffmpegPath from 'ffmpeg-static';
 import { spawnSync } from 'node:child_process';
-import { makePlan, mergeRevision, revisePlan } from '../api/_viral-plan.mjs';
+import { makePlan, mergeRevision, planProblems, revisePlan } from '../api/_viral-plan.mjs';
 import { extendText, flowVideo, presenterText } from '../worker/flow/studio5.mjs';
 import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
 import { itemOf, marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf } from '../worker/flow/flow-worker.mjs';
@@ -207,4 +207,12 @@ test('shop photos come back only for the item they were given for', async () => 
   assert.deepEqual(await wanted('产品/服务：美睫嫁接\n时长：24 秒'), ['/a']);
   assert.deepEqual(await wanted('没有写产品'), []);
   assert.deepEqual(await wanted('产品/服务：美睫嫁接', [{ id: 'm1' }]), [], 'new files win over old ones');
+});
+
+test('directions for the film crew are never spoken in the ad', () => {
+  const plan = structuredClone(approved);
+  assert.ok(!planProblems(plan, brief, 28).some((item) => item.includes('film crew')));
+  const line = '店面照片直接放进片子，做脸手法照着视频拍，你安心做生意。';
+  plan.segments[3] = { ...plan.segments[3], line, beats: [{ text: '店面照片直接放进片子', big: null, visual: { kind: 'presenter' } }, { text: '做脸手法照着视频拍', big: null, visual: { kind: 'presenter' } }, { text: '你安心做生意', big: null, visual: { kind: 'presenter' } }] };
+  assert.ok(planProblems(plan, brief, 28).some((item) => item.includes('film crew')));
 });

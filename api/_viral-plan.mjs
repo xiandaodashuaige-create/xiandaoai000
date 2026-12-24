@@ -104,6 +104,8 @@ export function planProblems(plan, brief = '', maxLine = MAX_LINE_CHARS) {
   if (plain(plan?.cta?.spoken).length > 24) problems.push('cta.spoken: at most 24 characters');
   const { presenter: _look, broll: _scenes, ...visible } = plan ?? {};
   const shown = JSON.stringify({ ...visible, segments: segments.map(({ line, beats }) => ({ line, beats })) });
+  const crew = shown.match(CREW_TALK)?.[0];
+  if (crew) problems.push(`"${crew}" is a direction to the film crew, carry it out and never say or show it`);
   if (PROMISE.test(shown)) problems.push('no guarantees, one-click or fully-automatic claims');
   const hype = [...new Set(shown.match(HYPE) ?? [])].filter((word) => !String(brief).includes(word));
   if (hype.length) problems.push(`words the brief does not use: ${hype.join(', ')}`);
@@ -113,6 +115,9 @@ export function planProblems(plan, brief = '', maxLine = MAX_LINE_CHARS) {
   if (invented.length) problems.push(`numbers not in the brief: ${[...new Set(invented)].join(', ')}`);
   return problems;
 }
+
+/** Words that only make sense to whoever makes the film. */
+const CREW_TALK = /(?:放进|用在|剪进)(?:片子|视频里|影片)|(?:照着|按照|参考)[^，。,]{0,6}(?:视频|照片|图片|素材)[^，。,]{0,4}拍|参考(?:视频|图片|素材)|(?:店面|门店)照片|分镜|镜头\d/u;
 
 /** How the same story can be told. `say` directs the presenter, `plan` the writer. */
 export const STYLES = {
@@ -139,6 +144,7 @@ Rules:
 - Use only facts, prices and numbers in the brief: never invent a technique, material, benefit, time saving, service style or offer. Feelings and everyday situations are fine; a visible result (glowing skin, separated lashes) is a claim, so leave it out unless the brief says it. No guarantees. No question marks in on-screen words. No platform logos.
 - style: ${Object.entries(STYLES).map(([name, style]) => `${name} = ${style.plan}`).join('; ')}. Take the one the brief or the customer's preferences ask for, in whatever words; otherwise lively.
 - SHOP PHOTOS, if present, describe the customer's real place, devices and way of working. Use them: when can_be_shown_as_is is true, show the real picture by writing that broll entry as "OWN <id>: what it shows" (each id once, at most 3); otherwise write a broll scene that looks like it (same kind of room, device shape and colour, tool, hand movement step by step). At least 1 broll scene is always filmed new. Never name a device brand the brief does not name.
+- The brief mixes two kinds of words: what to tell the viewer, and directions for you (which photo or clip to use, what to film like what, length, style, what to leave out). Directions are carried out, never spoken or shown. Wrong line: 店面照片直接放进片子,手法照着视频拍.
 - CUSTOMER PREFERENCES, if present, are how this customer likes videos made. They are never a source of facts about the shop.
 - Respect every "must not appear" item in the brief. People, shops and clothing must fit the target market.
 - A reference breakdown, if present, gives METHOD only (hook type, order, pace). Never copy its words, numbers or people.`;
