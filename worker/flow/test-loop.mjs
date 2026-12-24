@@ -3,7 +3,7 @@
 // each time test-request.json names a new run, and stops by itself.
 //   node worker/flow/test-loop.mjs <output folder>
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -90,6 +90,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   report('started');
   let waiting = '';
   let logins = 0;
+  const signIn = () => {
+    const profile = String(process.env.FLOW_PROFILES || '').split(';')[0];
+    if (!profile || logins >= 3) return false;
+    logins += 1;
+    say('需要登录 Flow。Chrome 现在会开在屏幕左上方：');
+    say('  1 看到「使用 Google Flow 创建」就点它  2 登录有点数的账号  3 看到自己的项目页后，关掉那个 Chrome');
+    say('  关掉后会自动接着拍，这个黑色窗口不用按任何键');
+    report('waiting-for-sign-in');
+    return spawnSync(process.execPath, [path.join(HERE, 'sign-in.mjs'), profile], { stdio: 'inherit' }).status === 0;
+  };
+  // The last run ended at the sign-in page: ask first, do not film into it again.
+  const latest = (existsSync(root) ? readdirSync(root) : []).map((name) => path.join(root, name, 'manifest.json')).filter((file) => existsSync(file))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+  if (latest && !carried.started && read(latest)?.error === 'flow_account_not_logged_in') signIn();
   let lastReport = Date.now();
   for (;;) {
     spawnSync('git', ['pull', '--ff-only', '--quiet'], { cwd: repo, windowsHide: true, timeout: 120_000 });
@@ -111,6 +125,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     say(`开始试拍 ${next.run}，已用 ${spentIn(root)} 点，上限 ${LIMITS.points}`);
     report('shooting', next.run);
     const output = path.join(root, next.run);
+    // Proof of an earlier try of this run must not pass for today's.
+    for (const step of existsSync(output) ? readdirSync(output, { withFileTypes: true }) : []) {
+      if (!step.isDirectory()) continue;
+      for (const name of readdirSync(path.join(output, step.name))) if (name.startsWith('why')) rmSync(path.join(output, step.name, name), { force: true });
+    }
     const code = await shoot([path.join(HERE, 'studio5.mjs'), path.join(HERE, 'examples', `${next.brief}.json`), output], next.run);
     report(code === 0 ? 'finished' : code === 3 ? 'needs-sign-in' : 'failed', next.run);
     const files = ['manifest.json', 'plan.json', ...(code === 0 ? ['final.mp4', 'cover.jpg'] : [])].map((name) => path.join(output, name)).filter((file) => existsSync(file));
@@ -130,12 +149,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     say(code === 0 ? `${next.run} 拍完，已传给 Claude` : `${next.run} 没拍完，已把原因传给 Claude`);
     // Signing in needs the owner; the window that started this loop handles it.
     if (code === 3) {
-      const profile = String(process.env.FLOW_PROFILES || '').split(';')[0];
-      const runner = path.join(process.env.FLOW_RUNNER_DIR || '', 'flow-runner.mjs');
-      if (!profile || !existsSync(runner) || logins >= 2) { process.exitCode = 3; break; }
-      logins += 1;
-      say('Flow 还没登录。现在打开 Chrome：请点「使用 Google Flow 创建」，登录有点数的账号，看到自己的项目页后把那个 Chrome 关掉，就会自动接着拍。');
-      spawnSync(process.execPath, [runner, 'login', '--profile', profile], { cwd: path.dirname(runner), stdio: 'inherit' });
+      if (!signIn()) { process.exitCode = 3; break; }
       tried.delete(next.run);
     }
   }

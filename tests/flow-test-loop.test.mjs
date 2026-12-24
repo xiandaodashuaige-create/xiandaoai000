@@ -69,3 +69,22 @@ test('files still arrive when the file host is blocked, and a newer loop takes o
   assert.match(said, /再拍会超过/); // 990 points used: the limit still holds
   assert.match(readFileSync(log, 'utf8'), new RegExp(`final\\.mp4=${'a'.repeat(40)}`));
 });
+test('the sign-in window opens on the screen, before filming, and filming goes on after it closes', { skip: process.platform === 'win32' }, () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'loop-'));
+  const copy = path.join(root, 'repo', 'worker', 'flow');
+  const log = path.join(root, 'order.log');
+  const fake = (name, body) => { writeFileSync(path.join(root, name), `#!/bin/sh\n${body}\n`); chmodSync(path.join(root, name), 0o755); };
+  execFileSync('mkdir', ['-p', copy, path.join(root, 'out', 't-0')]);
+  for (const name of ['test-loop.mjs', 'sign-in.mjs', 'flow-tabs.mjs']) execFileSync('cp', [new URL(`../worker/flow/${name}`, import.meta.url).pathname, copy]);
+  writeFileSync(path.join(root, 'out', 't-0', 'manifest.json'), '{"status":"FAILED","error":"flow_account_not_logged_in"}');
+  writeFileSync(path.join(copy, 'test-request.json'), '{"run":"t-1","brief":"lash"}');
+  writeFileSync(path.join(copy, 'studio5.mjs'), `import fs from 'node:fs'; fs.appendFileSync('${log}', 'filming\\n'); fs.mkdirSync(process.argv[3], { recursive: true });
+    fs.writeFileSync(process.argv[3] + '/manifest.json', JSON.stringify({ status: 'DONE', steps: [], totalPoints: 990 }));`);
+  fake('git', 'exit 0'); fake('gh', 'exit 1');
+  fake('chrome', `echo "chrome $@" >> ${log}`);
+  execFileSync(process.execPath, [path.join(copy, 'test-loop.mjs'), path.join(root, 'out')],
+    { env: { ...process.env, PATH: `${root}:${process.env.PATH}`, FLOW_CHROME: path.join(root, 'chrome'), FLOW_PROFILES: `${root}/p1;${root}/p2` }, stdio: 'pipe', timeout: 30_000 });
+  const [first, second] = readFileSync(log, 'utf8').trim().split('\n');
+  assert.match(first, /user-data-dir=\S+p1 .*--window-position=80,40/);
+  assert.equal(second, 'filming');
+});

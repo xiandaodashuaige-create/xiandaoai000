@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-const HOME = 'https://flow.google.com/';
+export const HOME = 'https://flow.google.com/';
 const fault = (code, message, more = {}) => Object.assign(new Error(message), { code, ...more });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const projectBase = (url) => url?.match(/^(https:\/\/flow\.google\.com\/project\/[^/?#]+)/)?.[1] ?? null;
@@ -40,7 +40,7 @@ export function readChat(text, sent) {
   };
 }
 
-function chromePath() {
+export function chromePath() {
   const found = [process.env.FLOW_CHROME, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
     path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe')].find((file) => file && existsSync(file));
