@@ -293,3 +293,14 @@ test('scenes and cover are filmed beside the presenter, and her other lines side
   assert.ok(order.indexOf('-A1') < order.indexOf('+A2') && order.indexOf('+A4') < order.indexOf('-A2'));
   assert.equal(closed, 1);
 });
+
+test('an unclear line filmed from her picture is filmed once more, beside the others', { timeout: 240_000 }, async () => {
+  const heard = [0.17, 0.97];
+  const { output, tools, shots } = await setup({ score: async (_clip, _line, folder) => (folder.endsWith('A3') ? heard.shift() : 0.95) });
+  const manifest = await flowVideo({ ...job, plan: plan() }, path.join(output, 'again'), { ...tools, lanes: 4, mayUpload: true }, quiet);
+  assert.equal(manifest.status, 'DONE', manifest.error);
+  assert.equal(manifest.steps.filter((step) => step.name === 'A3').length, 2);
+  assert.equal(manifest.voiceScores[2], 0.97);
+  assert.equal(manifest.qaNote, undefined);
+  assert.equal(shots.filter((shot) => shot.images).length, 4, 'lines 2 to 4 and the second take of line 3');
+});

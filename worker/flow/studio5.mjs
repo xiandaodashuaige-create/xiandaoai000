@@ -543,6 +543,16 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let restarts = 0;
     const checks = [];
     const redo = [];
+    const refilm = async ({ take, name, fresh, own, segment }) => {
+      await rename(at(name, 'clip.json'), at(name, 'clip-first.json')).catch(() => {});
+      try {
+        const file = await own(await fresh());
+        const score = await scoring(() => tools.score(file, segment.line, at(name)));
+        const speech = await heard(file, name);
+        if (score > take.score && speech.length) Object.assign(take, { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) });
+      } catch (error) { if (/^flow_no_points/.test(error.message)) throw error; manifest.notes.push(`${name} 重拍失败：${error.message}`); }
+      take.note(take.score);
+    };
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
     const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')] });
@@ -577,7 +587,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
           if (!chat && !before) { await Promise.all(ahead.values()); ahead.clear(); pictured = false; for (let next = index + 1; next < plan.segments.length; next += 1) await rename(at(`A${next + 1}`, 'clip.json'), at(`A${next + 1}`, 'clip-old.json')).catch(() => {}); }
         }
       }
-      const again = shot ? () => fromPicture(segment, index) : fresh;
+      const pictureTake = Boolean(shot);
+      const again = pictureTake ? () => fromPicture(segment, index) : fresh;
       if (shot) { /* filmed side by side */ } else if (old) shot = await clip(name, old, { tier });
       else if (extended) {
         try { shot = await clip(name, extendText(segment, plan), { tier, ...chat }); } catch (error) {
@@ -633,25 +644,20 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       const take = { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) };
       takes.push(take);
       const verdict = () => {
-        // A clip that began a conversation can be filmed once more by itself.
-        if (!extended && take.score !== null && take.score < GOOD_ENOUGH) redo.push({ take, name, fresh: again, own, segment });
+        // A clip that began a conversation, or came from her picture, can be filmed
+        // once more by itself. From her picture that starts at once, beside the rest.
+        const unclear = take.score !== null && take.score < GOOD_ENOUGH;
+        if (unclear && pictureTake) return refilm({ take, name, fresh: again, own, segment });
+        if (unclear && !extended) redo.push({ take, name, fresh: again, own, segment });
         else note(take.score);
       };
       take.note = note;
       const alone = () => scoring(async () => { take.score = await timed('check', () => tools.score(file, segment.line, at(name))); });
       if (later) checks.push(settled(alone().then(verdict)));
     }
-    await Promise.all(checks);
-    for (const { take, name, fresh, own, segment } of redo.filter((one) => takes.includes(one.take))) {
-      await rename(at(name, 'clip.json'), at(name, 'clip-first.json')).catch(() => {});
-      try {
-        const file = await own(await fresh());
-        const score = await tools.score(file, segment.line, at(name));
-        const speech = await heard(file, name);
-        if (score > take.score && speech.length) Object.assign(take, { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) });
-      } catch (error) { if (/^flow_no_points/.test(error.message)) throw error; manifest.notes.push(`${name} 重拍失败：${error.message}`); }
-      take.note(take.score);
-    }
+    // A check that could not be done stops nothing; only an empty account does.
+    for (const check of await Promise.all(checks)) { try { check.get(); } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(`口播没检查成：${error.message}`); } }
+    for (const one of redo.filter(({ take }) => takes.includes(take))) await refilm(one);
     if (beside) (await beside).get();
     await filmExtras(); // whatever is left, or everything when only one clip at a time is possible
     const { cover, ...broll } = filmed;
