@@ -4,6 +4,7 @@
 // FLOW_RUNNER_DIR points at the local flow-runner folder, VIDEO_AGENT_ACCESS is
 // the worker's own key in this computer's environment.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -52,11 +53,16 @@ export const ownWords = (brief) => String(brief ?? '')
  * showing the wrong machine is worse than showing none. */
 export const itemOf = (brief) => (String(brief ?? '').match(/(?:产品\/服务|Product \/ service)[：:]\s*(.+)/)?.[1] ?? '').trim();
 
+/** Every film is Lite. Only an order the system marked as the premium version
+ * uses the original model for the presenter (D-220 item 5). */
+export const premiumOf = (brief) => /^【生成方式】.*\btier\s*=\s*premium\b/im.test(String(brief ?? ''));
+
 /** An order as the filming engine wants it. A change reuses the customer's own earlier film. */
 export async function orderToJob(order, memory, customer, { files = [], missed = [] } = {}) {
   const parent = order.revision_prompt ? await memory.film(order.parent_job_id) : null;
+  const premium = premiumOf(order.brief);
   return {
-    market: marketOf(order.brief), customer, maxPoints: 200,
+    market: marketOf(order.brief), customer, presenterTier: premium ? 'original' : 'lite', maxPoints: premium ? 200 : 80,
     brief: parent || !order.revision_prompt ? ownWords(order.brief) : `${ownWords(order.brief)}\n\n客户对上一版的修改要求，必须做到：${order.revision_prompt}`,
     preferences: await memory.preferences(),
     files, missed, shop: files.length ? [] : (await memory.shop()).filter((item) => item.item && item.item === itemOf(order.brief)).slice(-4), host: await memory.host(),
@@ -97,6 +103,7 @@ export function system({ url, key, access, worker = 'CREAT16-FLOW-V5', fetcher =
     claim: () => call('video_agent_claim_flow_job', { p_worker_id: worker }),
     beat: (id, stage, progress) => call('video_agent_worker_heartbeat', { p_job_id: id, p_worker_id: worker, p_stage: stage, p_progress: progress }).catch(() => {}),
     update: (id, { status = null, progress = null, stage = null, files = null, error = null }) => call('video_agent_worker_update', { p_job_id: id, p_status: status, p_progress: progress, p_stage: stage, p_output_files: files, p_error_message: error }),
+    seal: (id, sha256) => call('video_agent_worker_set_artifact_metadata', { p_job_id: id, p_worker_id: worker, p_output_sha256: sha256 }),
     async download(from) {
       // Internal tests may use a freely licensed picture; nothing of ours is sent along.
       if (from.startsWith('https://commons.wikimedia.org/wiki/Special:FilePath/')) {
@@ -130,8 +137,20 @@ export function inventoryOf(runner) {
   return list(runner, 0).slice(0, 400);
 }
 
+/** The film is finished and paid for: a short fault of the system is waited out. */
+async function patiently(work, { wait, log }) {
+  const pauses = [5, 20, 60, 120];
+  for (let tries = 0; ; tries += 1) {
+    try { return await work(); } catch (error) {
+      if (tries >= pauses.length || /not_claimed_by_worker|invalid_sha256|unauthorized/.test(error.message)) throw error;
+      log(`seal ${error.message}`);
+      await wait(pauses[tries] * 1000);
+    }
+  }
+}
+
 /** Films one order and delivers it. Returns true when Flow needs a sign-in first. */
-export async function serve(order, { api, results, memories, film, log = () => {} }) {
+export async function serve(order, { api, results, memories, film, log = () => {}, wait = sleep }) {
   const folder = path.join(results, String(order.id));
   if (!/^[0-9a-f-]{36}$/i.test(String(order.id))) throw new Error('order_id_invalid');
   mkdirSync(folder, { recursive: true });
@@ -159,8 +178,11 @@ export async function serve(order, { api, results, memories, film, log = () => {
   }
   await api.beat(order.id, '拍好了，正在回传', 95);
   const to = await api.upload(order.id, manifest.deliverable);
+  // The customer can only confirm a film whose checksum is on the order, and it
+  // can only be written while the order is still being worked on.
+  await patiently(() => api.seal(order.id, createHash('sha256').update(readFileSync(manifest.deliverable)).digest('hex')), { wait, log });
   await api.update(order.id, { status: 'completed', progress: 100, stage: ['已完成，可查看成片', manifest.understood, manifest.qaNote, ...(manifest.unread ?? [])].filter(Boolean).map((part) => String(part).replace(/[。.\s]+$/, '')).join('。') + '。',
-    files: [{ name: 'flow-video.mp4', path: to, type: 'video/mp4', usage: manifest.usage, tier: null }] });
+    files: [{ name: 'flow-video.mp4', path: to, type: 'video/mp4', usage: manifest.usage, tier: read(path.join(folder, 'job.json'))?.presenterTier === 'lite' ? 'lite' : 'premium' }] });
   writeFileSync(path.join(folder, 'DELIVERED'), new Date().toISOString());
   const used = read(path.join(folder, 'materials.json'), []).filter((item) => !item.mark);
   if (used.length) try { await memory.shop((await keepOwn(used, path.join(memories, `${customer}-shop`), copyFile)).map((item) => ({ ...item, item: itemOf(order.brief) }))); } catch (error) { log(`shop ${error.message}`); }

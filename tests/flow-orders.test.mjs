@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -9,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { makePlan, mergeRevision, planProblems, revisePlan } from '../api/_viral-plan.mjs';
 import { flowVideo, likeText, presenterText } from '../worker/flow/studio5.mjs';
 import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
-import { givenFor, inventoryOf, itemOf, marketOf, orOwnTake, orderToJob, ownWords, serve, stageOf, system, timesOf, workerName } from '../worker/flow/flow-worker.mjs';
+import { givenFor, inventoryOf, itemOf, marketOf, orOwnTake, orderToJob, ownWords, premiumOf, serve, stageOf, system, timesOf, workerName } from '../worker/flow/flow-worker.mjs';
 import { startFile } from '../worker/flow/install.mjs';
 
 const { plan: approved, brief } = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
@@ -136,11 +137,12 @@ const order = (id, more = {}) => ({ id: `${id}0000000-0000-4000-8000-00000000000
 test('an order is filmed, delivered with its real cost, remembered, and a change starts from it', async () => {
   const root = await temp();
   const calls = [];
-  const api = { beat: async (...a) => { calls.push(['beat', ...a]); }, update: async (id, value) => { calls.push(['update', id, value]); }, upload: async (id, file) => { calls.push(['upload', id, file]); return `jobs/${id}/film.mp4`; } };
+  const api = { seal: async (...a) => { calls.push(['seal', ...a]); }, beat: async (...a) => { calls.push(['beat', ...a]); }, update: async (id, value) => { calls.push(['update', id, value]); }, upload: async (id, file) => { calls.push(['upload', id, file]); return `jobs/${id}/film.mp4`; } };
   const jobs = [];
   const film = (outcome) => async (jobFile, folder) => {
     jobs.push(JSON.parse(await readFile(jobFile, 'utf8')));
     await writeFile(path.join(folder, 'plan.json'), JSON.stringify(approved));
+    await writeFile(path.join(folder, 'final.mp4'), `film ${jobs.length}`);
     await writeFile(path.join(folder, 'manifest.json'), JSON.stringify({ status: 'DONE', deliverable: path.join(folder, 'final.mp4'), totalPoints: 116, usage: { flowPoints: 116, aliyunSeconds: 0 }, lasting: ['不要太浓的妆'], ...outcome }));
   };
   const settings = { api, results: path.join(root, 'results'), memories: path.join(root, 'memories') };
@@ -148,10 +150,15 @@ test('an order is filmed, delivered with its real cost, remembered, and a change
   const done = calls.findLast(([name]) => name === 'update')[2];
   assert.equal(done.status, 'completed');
   assert.deepEqual(done.files[0].usage, { flowPoints: 116, aliyunSeconds: 0 });
+  assert.equal(done.files[0].tier, 'lite');
+  // The checksum of the real file is on the order before it is called finished.
+  assert.deepEqual(calls.filter(([name]) => name !== 'beat').map(([name]) => name), ['upload', 'seal', 'update']);
+  assert.deepEqual(calls.find(([name]) => name === 'seal').slice(1), [order(1).id, createHash('sha256').update('film 1').digest('hex')]);
   assert.ok(existsSync(path.join(root, 'results', order(1).id, 'DELIVERED')));
 
   await serve(order(2, { parent_job_id: order(1).id, revision_prompt: '第二句太硬', version_number: 2 }), { ...settings, film: film() });
   assert.equal(jobs[1].revision, '第二句太硬');
+  assert.equal(calls.findLast(([name]) => name === 'seal')[2], createHash('sha256').update('film 2').digest('hex'), 'a changed film too');
   assert.equal(jobs[1].previous, path.join(root, 'results', order(1).id));
   assert.ok(jobs[1].preferences.includes('不要太浓的妆'));
   // The same parent named by another shop gives a new film from its own brief, nothing of the first.
@@ -165,6 +172,74 @@ test('an order is filmed, delivered with its real cost, remembered, and a change
   await assert.rejects(serve(order(6, { external_tenant_id: null }), { ...settings, film: film() }), /customer_not_identified/);
   await assert.rejects(serve({ ...order(7), id: '../../x' }, { ...settings, film: film() }), /order_id_invalid/);
 });
+test('a checksum that can not be written is tried again; the film is neither finished nor filmed twice', async () => {
+  const root = await temp();
+  const run = async (id, faults) => {
+    const seen = { filmed: 0, sealed: 0, waits: [], updates: [] };
+    const settings = {
+      results: path.join(root, 'results'), memories: path.join(root, 'memories'), wait: async (ms) => { seen.waits.push(ms); },
+      api: { beat: async () => {}, upload: async () => 'x.mp4', update: async (_id, value) => { seen.updates.push(value.status); }, seal: async () => { seen.sealed += 1; const fault = faults.shift(); if (fault) throw new Error(fault); } },
+      film: async (_job, folder) => { seen.filmed += 1; await writeFile(path.join(folder, 'final.mp4'), 'film'); await writeFile(path.join(folder, 'manifest.json'), JSON.stringify({ status: 'DONE', deliverable: path.join(folder, 'final.mp4'), totalPoints: 45 })); },
+    };
+    return { seen, settings, end: await serve(order(id), settings).catch((error) => error) };
+  };
+  const short = await run(1, ['seal 503', 'fetch failed']);
+  assert.equal(short.end, false);
+  assert.deepEqual(short.seen, { filmed: 1, sealed: 3, waits: [5000, 20000], updates: ['completed'] });
+  const long = await run(2, Array(5).fill('seal 503'));
+  assert.match(long.end.message, /503/);
+  assert.deepEqual([long.seen.filmed, long.seen.updates], [1, []]);
+  assert.equal(await serve(order(2), long.settings), false, 'taken up again later');
+  assert.deepEqual([long.seen.filmed, long.seen.updates], [1, ['completed']], 'without filming again');
+  const lost = await run(3, ['job_not_claimed_by_worker']);
+  assert.deepEqual([lost.end.message, lost.seen.sealed, lost.seen.updates], ['job_not_claimed_by_worker', 1, []]);
+});
+
+test('every order is Lite, up to 80 points; only one the system marks premium uses the original', async () => {
+  const memory = { film: async () => null, preferences: async () => [], shop: async () => [], host: async () => null };
+  const job = async (text) => { const { presenterTier, maxPoints } = await orderToJob(order(1, { brief: text }), memory, 't'); return [presenterTier, maxPoints]; };
+  assert.deepEqual(await job(brief), ['lite', 80]);
+  assert.deepEqual(await job('产品：高级美甲，premium 精品\n【生成方式】flow'), ['lite', 80]);
+  assert.deepEqual(await job('产品：美甲\n【生成方式】flow tier=premium'), ['original', 200]);
+  assert.equal(premiumOf('tier=premium'), false, 'a customer saying it is not enough');
+});
+
+test('a Lite film keeps every clip Lite, also from her picture, and stops at its limit', { timeout: 400_000 }, async () => {
+  const root = await temp();
+  const talk = path.join(root, 'talk.mp4');
+  make(['-f', 'lavfi', '-i', 'color=c=0x808080:s=180x320:r=30:d=4', '-f', 'lavfi', '-i', "sine=f=440:d=4,volume='if(between(t,1.2,1.6)+between(t,2.3,2.7)+gt(t,3.6),0,1)':eval=frame", '-shortest', talk]);
+  make(['-f', 'lavfi', '-i', 'sine=f=440:d=1', path.join(root, 'voice.wav')]);
+  const shoot = async (out, { refuse = false, maxPoints = 80, points = 5 } = {}) => {
+    const shots = [];
+    const manifest = await flowVideo({ brief, customer: 'one', plan: approved, presenterTier: 'lite', maxPoints }, path.join(root, out), {
+      ask: ask(), lanes: 3, mayUpload: true, score: async () => 0.95, music: async () => path.join(root, 'voice.wav'),
+      voice: async (_text, output) => writeFile(output, await readFile(path.join(root, 'voice.wav'))), ready: async () => [],
+      shoot: async (prompt, _folder, options) => {
+        const id = shots.push({ prompt, ...options });
+        if (refuse && options.images) return { status: 'ERROR', error: { code: 'OVER_BUDGET', message: 'asks 24 points, limit 7' }, approvals: [] };
+        const file = path.join(root, `${out}-${id}.mp4`);
+        await writeFile(file, Buffer.concat([await readFile(talk), Buffer.from(`\0\0\0\x0cfree${String(id).padStart(4, '0')}`, 'latin1')]));
+        return { status: 'DONE', file, chatUrl: 'chat', owner: 'me', approvals: [{ points }] };
+      },
+    }, { log: () => {} });
+    return { manifest, shots };
+  };
+  const good = await shoot('good');
+  assert.equal(good.manifest.status, 'DONE', good.manifest.error);
+  assert.equal(good.shots.filter((shot) => shot.images).length, 3, 'one person in all lines');
+  const allLite = (shots) => shots.every((shot) => shot.prompt.includes('Veo 3.1 Lite') && shot.maxPoints <= 7 && !shot.chatUrl);
+  assert.ok(allLite(good.shots));
+  // Should Flow not film Lite from a picture, the lines are filmed one by one, still Lite.
+  const refused = await shoot('refused', { refuse: true });
+  assert.equal(refused.manifest.status, 'DONE', refused.manifest.error);
+  assert.ok(allLite(refused.shots));
+  assert.equal(refused.manifest.totalPoints, 5 * refused.shots.filter((shot) => !shot.images).length);
+  const dear = await shoot('dear', { maxPoints: 20 });
+  assert.equal(dear.manifest.status, 'FAILED');
+  assert.match(dear.manifest.error, /flow_points_limit/);
+  assert.ok(dear.manifest.totalPoints <= 20 && dear.manifest.totalPoints > 0);
+});
+
 test('language, progress words, the calls and the start-up file are right', async () => {
   assert.equal(marketOf('语言：粤语'), 'HK');
   assert.equal(marketOf('目标市场：香港'), 'HK');

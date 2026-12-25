@@ -51,7 +51,7 @@ export const presenterText = (plan, segment, lite = false) => [...(lite ? [LITE]
   `${ASK}主播：${plan.presenter}，衣领夹着小麦克风。地点：${segment.setting}。状态：${segment.mood}。正面对着镜头，一开始就说话，${styleOf(plan).say}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
 /** The same person from her picture, so her lines can be filmed side by side. */
-export const likeText = (plan, segment) => [
+export const likeText = (plan, segment, lite = false) => [...(lite ? [LITE] : []),
   `${ASK}主播就是参考图里的这个人：同样的脸、发型、衣服和领夹麦。地点和参考图一样。状态：${segment.mood}。正面对着镜头，一开始就说话，${styleOf(plan).say}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
 export const extendText = (segment, plan = {}) => [
@@ -512,8 +512,11 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     })());
 
     await mkdir(at('ready'), { recursive: true });
+    const lite = job.presenterTier === 'lite';
+    const tier = lite ? 'lite' : 'original';
     // A change of words on the cover or the closing card needs no camera at all.
-    const lines = plan.segments.map((segment) => [likeText(plan, segment), extendText(segment, plan), presenterText(plan, segment, job.presenterTier === 'lite')]);
+    // Clips of an earlier film are paid for, whichever tier they were filmed in.
+    const lines = plan.segments.map((segment) => [likeText(plan, segment, lite), presenterText(plan, segment, lite), likeText(plan, segment), extendText(segment, plan), presenterText(plan, segment)]);
     const allKept = lines.every((texts) => texts.some((text) => kept.has(text))) && [...Object.values(plan.broll).filter((scene) => !ownScene(scene)).map((scene) => sceneText(plan, scene))].every((text) => kept.has(text));
     const faults = allKept ? [] : await timed('ready', async () => (await tools.ready?.(at('ready'))) ?? []);
     if (faults.length) throw new Error(faults.join(' + '));
@@ -540,8 +543,6 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const startBeside = () => { beside ??= settled(Promise.all(Array.from({ length: Math.max(0, (tools.lanes ?? 1) - 1) }, (_, index) => filmExtras(index + 1)))); };
 
     // One conversation, extended line by line, keeps one person on screen.
-    const lite = job.presenterTier === 'lite';
-    const tier = lite ? 'lite' : 'original';
     const takes = [];
     // The same person goes on in her own conversation when only some lines change.
     let chat = lite || !sameHost ? null : [...kept.values()].filter((old) => old.host && old.chatUrl).map(({ chatUrl, owner }) => ({ chatUrl, owner }))[0] ?? null;
@@ -598,14 +599,14 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     };
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
-    const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')] });
+    const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment, lite), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')] });
     // Her clips arrive in any order, and each is checked as soon as it is here.
     const onArrival = new Map();
     const scoreOf = (file, index) => scoring(() => timed('check', () => tools.score(file, plan.segments[index].line, at(`A${index + 1}`))));
     const filmAhead = async (file, first = 1) => {
       // Flow asks to confirm the rights to an uploaded picture. The owner answers
       // that once; until he has, her lines are filmed one after another.
-      if (!tools.mayUpload || lite || (tools.lanes ?? 1) < 3 || lines.slice(first).every((texts) => texts.some((text) => kept.has(text)))) return;
+      if (!tools.mayUpload || (tools.lanes ?? 1) < 3 || lines.slice(first).every((texts) => texts.some((text) => kept.has(text)))) return;
       plan.segments.forEach((segment, index) => {
         if (index < first || lines[index].some((text) => kept.has(text))) return;
         ahead.set(index, settled(fromPicture(segment, index).then((shot) => { onArrival.set(shot.file, settled(scoreOf(shot.file, index))); return shot; })));
@@ -630,7 +631,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
           if (/^flow_(no_points|points_limit)/.test(error.message)) throw error;
           manifest.notes.push(`${name} 照定妆照同时拍没成功，改为接着拍：${error.message}`);
           // Nothing to go on from yet: a new line 1 would be another face, so all start from her.
-          if (!chat && !before) { await Promise.all(ahead.values()); ahead.clear(); pictured = false; for (let next = index + 1; next < plan.segments.length; next += 1) await rename(at(`A${next + 1}`, 'clip.json'), at(`A${next + 1}`, 'clip-old.json')).catch(() => {}); }
+          // Lite clips stand alone anyway: the others from her picture are kept.
+          if (!lite && !chat && !before) { await Promise.all(ahead.values()); ahead.clear(); pictured = false; for (let next = index + 1; next < plan.segments.length; next += 1) await rename(at(`A${next + 1}`, 'clip.json'), at(`A${next + 1}`, 'clip-old.json')).catch(() => {}); }
         }
       }
       const pictureTake = Boolean(shot);
@@ -665,7 +667,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       };
       let file = await own(shot);
       // In one conversation the next line is filmed while this one is checked.
-      const later = !lite && !old;
+      const later = (!lite || pictureTake) && !old;
       let score = old ? kept.get(old)?.score ?? null : later ? null : await timed('check', () => tools.score(file, segment.line, at(name)));
       // Without a conversation each clip stands alone and can be redone at once.
       if (!old && score !== null && score < GOOD_ENOUGH) {
