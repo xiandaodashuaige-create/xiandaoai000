@@ -11,7 +11,9 @@ if ($Name -eq 'CREAT16-FLOW-V5') { throw 'This name belongs to the first compute
 $missing = @()
 foreach ($tool in 'node', 'git', 'gh', 'claude', 'python', 'tar') { if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { $missing += "missing program: $tool" } }
 if (-not (@("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ })) { $missing += 'missing program: Chrome' }
-if (Get-Command gh -ErrorAction SilentlyContinue) { gh auth status *> $null; if ($LASTEXITCODE -ne 0) { $missing += 'GitHub is not signed in (gh auth login)' } }
+# Windows has a placeholder named python that only opens its shop.
+if ((Get-Command python -ErrorAction SilentlyContinue).Source -like '*\WindowsApps\*') { $missing += 'python is only the Microsoft Store placeholder' }
+if (Get-Command gh -ErrorAction SilentlyContinue) { $ErrorActionPreference = 'Continue'; gh auth status *> $null; $signedIn = $LASTEXITCODE -eq 0; $ErrorActionPreference = 'Stop'; if (-not $signedIn) { $missing += 'GitHub is not signed in (gh auth login)' } }
 foreach ($site in 'https://flow.google.com', 'https://ejspsxjeelhsevldmnhl.supabase.co/rest/v1/') {
   $times = 1..5 | ForEach-Object { [double](curl.exe -s -o NUL -m 15 -w '%{time_total}' $site) ; if ($LASTEXITCODE -ne 0) { -1 } }
   $bad = @($times | Where-Object { $_ -lt 0 }).Count
