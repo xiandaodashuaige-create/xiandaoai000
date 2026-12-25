@@ -1,8 +1,9 @@
 # Sets up another shooting computer. Run once in PowerShell, in the Windows
 # account that will do the filming:
 #   powershell -ExecutionPolicy Bypass -File worker\flow\new-computer.ps1 -Name HZ-FLOW-1
+# -CheckOnly only looks; -PrepareOnly installs the programs but takes no orders yet.
 # It asks for the order key and the Flow account here; neither is printed or sent anywhere.
-param([Parameter(Mandatory)][ValidatePattern('^[A-Z0-9][A-Z0-9-]{2,39}$')][string]$Name, [string]$Runner = "$env:USERPROFILE\lulian-flow-runner", [switch]$CheckOnly)
+param([Parameter(Mandatory)][ValidatePattern('^[A-Z0-9][A-Z0-9-]{2,39}$')][string]$Name, [string]$Runner = "$env:USERPROFILE\lulian-flow-runner", [switch]$CheckOnly, [switch]$PrepareOnly)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ($Name -eq 'CREAT16-FLOW-V5') { throw 'This name belongs to the first computer.' }
@@ -30,13 +31,17 @@ $zip = Join-Path $env:TEMP 'flow-kit-one.zip'
 gh release download studio5-orders -p flow-kit-one.zip -O $zip --clobber -R xiandaodashuaige-create/lulian-ai-beauty-ads
 if ($LASTEXITCODE -ne 0) { throw 'The kit could not be fetched.' }
 tar -xf $zip -C $Runner
-Push-Location $Runner; $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = '1'; npm ci --no-audit --no-fund; Pop-Location
-Push-Location $repo; npm ci --no-audit --no-fund; Pop-Location
+if ($LASTEXITCODE -ne 0) { throw 'The kit could not be unpacked.' }
+Push-Location $Runner; $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = '1'; npm ci --no-audit --no-fund; $done = $LASTEXITCODE; Pop-Location; if ($done -ne 0) { throw 'npm could not install the programs.' }
+Push-Location $repo; npm ci --no-audit --no-fund; $done = $LASTEXITCODE; Pop-Location; if ($done -ne 0) { throw 'npm could not install the programs.' }
 if (-not (Test-Path "$Runner\asr-venv")) { python -m venv "$Runner\asr-venv" }
 $py = "$Runner\asr-venv\Scripts\python.exe"
 & $py -m pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+if ($LASTEXITCODE -ne 0) { throw 'The speech engine could not be installed.' }
 & $py -m pip install -q funasr==1.4.29 modelscope==1.40.3 pypinyin==0.55.0 jieba==0.42.1 soundfile==0.14.0 onnxruntime==1.32.0 'rembg==2.0.93'
 if ($LASTEXITCODE -ne 0) { throw 'The speech checker could not be installed.' }
+
+if ($PrepareOnly) { Write-Host 'Programs installed. Not started: no key asked, no orders taken.' -ForegroundColor Green; exit 0 }
 
 # 3. The order key stays in this Windows account; nothing is shown on screen.
 if (-not $env:VIDEO_AGENT_ACCESS) {
