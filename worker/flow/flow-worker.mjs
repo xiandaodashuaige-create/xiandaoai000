@@ -69,6 +69,12 @@ export const workerName = (value) => (/^[A-Z0-9][A-Z0-9-]{2,39}$/.test(value ?? 
 
 /** Material for an internal test: storage paths come from a branch of the
  * private repository, because this repository is public. */
+/** Test material may be a clip our own test filmed earlier, named shoot:<run>/<shot>. Orders never come this way. */
+export const orOwnTake = (download, tests) => async (from) => {
+  const [, run, shot] = String(from).match(/^shoot:([a-z0-9-]{1,40})\/([A-Z]\d)$/) ?? [];
+  return run ? readFileSync(JSON.parse(readFileSync(path.join(tests, run, shot, 'clip.json'), 'utf8')).file) : download(from);
+};
+
 export async function givenFor(brief, { list, download, folder }) {
   if (!/^[a-z0-9-]{1,40}$/.test(brief?.given ?? '')) return false;
   const { files, missed } = await fetchMaterials({ input_files: await list(brief.given) }, download, folder);
@@ -273,7 +279,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       mkdirSync(tests, { recursive: true });
       writeFileSync(tried, JSON.stringify([...read(tried, []), wanted.run]));
       try {
-        await givenFor(read(path.join(HERE, 'examples', `${wanted.brief}.json`)), { download: api.download, folder: path.join(tests, `${wanted.run}-given`),
+        await givenFor(read(path.join(HERE, 'examples', `${wanted.brief}.json`)), { download: orOwnTake(api.download, tests), folder: path.join(tests, `${wanted.run}-given`),
           list: async (tag) => JSON.parse(spawnSync('gh', ['api', '-H', 'Accept: application/vnd.github.raw', `repos/xiandaodashuaige-create/lulian-ai-beauty-ads/contents/given/${tag}.json?ref=claude/studio5-given`], { encoding: 'utf8', windowsHide: true, timeout: 60_000 }).stdout) });
       } catch (error) { tell('TEST_MATERIAL', error.message); }
       await node([path.join(HERE, 'test-loop.mjs'), tests, '--once']);

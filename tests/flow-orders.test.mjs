@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { makePlan, mergeRevision, planProblems, revisePlan } from '../api/_viral-plan.mjs';
 import { flowVideo, likeText, presenterText } from '../worker/flow/studio5.mjs';
 import { customerKey, memoryOf } from '../worker/flow/customer.mjs';
-import { givenFor, inventoryOf, itemOf, marketOf, orderToJob, ownWords, serve, stageOf, system, timesOf, workerName } from '../worker/flow/flow-worker.mjs';
+import { givenFor, inventoryOf, itemOf, marketOf, orOwnTake, orderToJob, ownWords, serve, stageOf, system, timesOf, workerName } from '../worker/flow/flow-worker.mjs';
 import { startFile } from '../worker/flow/install.mjs';
 
 const { plan: approved, brief } = JSON.parse(await readFile(new URL('../worker/flow/examples/lash.json', import.meta.url), 'utf8'));
@@ -243,4 +243,15 @@ test('the list for setting up another computer has names only and opens no accou
   await writeFile(path.join(folder, 'someone@mail.com.json'), 'hidden words');
   await writeFile(path.join(folder, 'qa_voice.py'), 'x');
   assert.deepEqual(inventoryOf(folder).sort(), ['<mail> 1k', 'qa_voice.py 1k', 'state/']);
+});
+
+test('a test may use a clip our own test filmed; anything else is downloaded as before', async () => {
+  const tests = await temp();
+  await mkdir(path.join(tests, 'lulian-1', 'B5'), { recursive: true });
+  await writeFile(path.join(tests, 'take.mp4'), 'hands');
+  await writeFile(path.join(tests, 'lulian-1', 'B5', 'clip.json'), JSON.stringify({ file: path.join(tests, 'take.mp4') }));
+  const get = orOwnTake(async (from) => Buffer.from(`got ${from}`), tests);
+  assert.equal(String(await get('shoot:lulian-1/B5')), 'hands');
+  assert.equal(String(await get('jobs/x/peer.mp4')), 'got jobs/x/peer.mp4');
+  assert.equal(String(await get('shoot:../x/B5')), 'got shoot:../x/B5');
 });
