@@ -54,6 +54,12 @@ export const presenterText = (plan, segment, lite = false) => [...(lite ? [LITE]
 export const likeText = (plan, segment, lite = false) => [...(lite ? [LITE] : []),
   `${ASK}主播就是参考图里的这个人：同样的脸、发型、衣服和领夹麦。地点和参考图一样。状态：${segment.mood}。正面对着镜头，一开始就说话，${styleOf(plan).say}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
+/** Flow takes some clips away after filming them and gives no reason; the same
+ * words were taken away three times in a row on 2026-12-26. Asked again without
+ * the strong feeling, still from her picture, so the film keeps one face. */
+export const calmText = (plan, segment, lite = false) => [...(lite ? [LITE] : []),
+  `${ASK}主播就是参考图里的这个人：同样的脸、发型、衣服和领夹麦。地点和参考图一样。表情自然放松，动作不大。正面对着镜头，一开始就说话。`,
+  `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
 export const extendText = (segment, plan = {}) => [
   `把刚才这段视频向后延长 8 秒，直接生成，不要提问。同一个人、同样的脸、发型、衣服和领夹麦，继续对着镜头说话，${plan.style && plan.style !== 'lively' ? styleOf(plan).say : '语速快、有激情'}。状态：${segment.mood}。`,
   `口播（自然的普通话，一口气说完，逐字）：「${segment.line}」`, CLEAN, '不要背景音乐。'].join('\n');
@@ -390,12 +396,12 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
   // A clip already paid for is used again when the same job is restarted.
   const used = new Set();
   let pending = 0;
-  const clip = async (name, prompt, { tier = 'lite', chatUrl, owner, lane, images } = {}) => {
+  const clip = async (name, prompt, { tier = 'lite', chatUrl, owner, lane, images, calmer } = {}) => {
     log(`开始 ${name}`);
     const folder = at(name);
     await mkdir(folder, { recursive: true });
     const done = await readJson(path.join(folder, 'clip.json'), null);
-    if (done?.prompt === prompt && await exists(done.file)) { used.add(done.hash); manifest.steps.push({ name, reused: true, points: done.points }); return done; }
+    if (done && [prompt, calmer].includes(done.prompt) && await exists(done.file)) { used.add(done.hash); manifest.steps.push({ name, reused: true, points: done.points }); return done; }
     const old = kept.get(prompt);
     if (old) {
       // Paid for with the earlier version, so it costs this one nothing.
@@ -406,6 +412,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     }
     let code;
     let why = '';
+    let asked = prompt;
     for (let attempt = 1; attempt <= 5; attempt += 1) {
       if (manifest.steps.reduce((sum, step) => sum + step.points, 0) + pending + POINTS[tier] > (Number(job.maxPoints) || 200)) throw new Error('flow_points_limit');
       // Clips being filmed side by side have not reported their price yet.
@@ -413,7 +420,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       let result;
       const since = () => Math.round((Date.now() - Date.parse(manifest.startedAt)) / 1000);
       const from = since();
-      try { result = await timed(name, () => tools.shoot(prompt, folder, { maxPoints: POINTS[tier], timeoutMs: (images ? 3.3 : tier === 'lite' ? 4 : 5) * 60_000, chatUrl, owner, lane, ...(images ? { images } : {}) })); } finally { pending -= POINTS[tier]; }
+      try { result = await timed(name, () => tools.shoot(asked, folder, { maxPoints: POINTS[tier], timeoutMs: (images ? 3.3 : tier === 'lite' ? 4 : 5) * 60_000, chatUrl, owner, lane, ...(images ? { images } : {}) })); } finally { pending -= POINTS[tier]; }
       code = result.status === 'DONE' && result.file ? null : result.error?.code ?? 'NO_RESULT';
       const hash = code ? null : createHash('sha256').update(await readFile(result.file)).digest('hex');
       why = code ? String(result.error?.message ?? '').slice(0, 160) : '';
@@ -426,10 +433,11 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       manifest.steps.push({ name, attempt, status: code ?? 'DONE', points, from, to: since(), ...(code ? { why: String(result.error?.message ?? '').slice(0, 200) } : {}) });
       if (!code) {
         used.add(hash);
-        const shot = { prompt, file: result.file, points, hash, chatUrl: result.chatUrl ?? null, owner: result.owner ?? null };
+        const shot = { prompt: asked, file: result.file, points, hash, chatUrl: result.chatUrl ?? null, owner: result.owner ?? null };
         await writeFile(path.join(folder, 'clip.json'), JSON.stringify(shot));
         return shot;
       }
+      if (code === 'DELETED' && calmer) asked = calmer;
       // Anything else may have been charged already: stop instead of paying twice.
       // A cheap scene that never came is worth one more order, counted as paid.
       if (tier === 'lite' && attempt < (code === 'DELETED' ? 2 : 3) && ['TIMEOUT', 'DELETED'].includes(code)) continue;
@@ -516,7 +524,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const tier = lite ? 'lite' : 'original';
     // A change of words on the cover or the closing card needs no camera at all.
     // Clips of an earlier film are paid for, whichever tier they were filmed in.
-    const lines = plan.segments.map((segment) => [likeText(plan, segment, lite), presenterText(plan, segment, lite), likeText(plan, segment), extendText(segment, plan), presenterText(plan, segment)]);
+    const lines = plan.segments.map((segment) => [likeText(plan, segment, lite), calmText(plan, segment, lite), presenterText(plan, segment, lite), likeText(plan, segment), extendText(segment, plan), presenterText(plan, segment)]);
     const allKept = lines.every((texts) => texts.some((text) => kept.has(text))) && [...Object.values(plan.broll).filter((scene) => !ownScene(scene)).map((scene) => sceneText(plan, scene))].every((text) => kept.has(text));
     const faults = allKept ? [] : await timed('ready', async () => (await tools.ready?.(at('ready'))) ?? []);
     if (faults.length) throw new Error(faults.join(' + '));
@@ -599,7 +607,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     };
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
-    const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment, lite), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')] });
+    const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment, lite), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')], calmer: calmText(plan, segment, lite) });
     // Her clips arrive in any order, and each is checked as soon as it is here.
     const onArrival = new Map();
     const scoreOf = (file, index) => scoring(() => timed('check', () => tools.score(file, plan.segments[index].line, at(`A${index + 1}`))));
