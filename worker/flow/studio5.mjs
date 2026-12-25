@@ -548,13 +548,21 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let restarts = 0;
     const checks = [];
     const redo = [];
+    const rechecks = [];
     const refilm = async ({ take, name, fresh, own, segment }) => {
       await rename(at(name, 'clip.json'), at(name, 'clip-first.json')).catch(() => {});
       try {
         const file = await own(await fresh());
-        const score = await scoring(() => tools.score(file, segment.line, at(name)));
         const speech = await heard(file, name);
-        if (score > take.score && speech.length) Object.assign(take, { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) });
+        if (!speech.length) { take.note(take.score); return; }
+        // The new take goes into the cut at once; it is checked meanwhile, and a worse one is taken out again.
+        const first = { file: take.file, score: take.score, beats: take.beats };
+        Object.assign(take, { file, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) });
+        rechecks.push(scoring(() => timed('check', () => tools.score(file, segment.line, at(name)))).catch(() => null).then((score) => {
+          Object.assign(take, score > first.score ? { score } : first);
+          take.note(take.score);
+        }));
+        return;
       } catch (error) { if (/^flow_no_points/.test(error.message)) throw error; manifest.notes.push(`${name} 重拍失败：${error.message}`); }
       take.note(take.score);
     };
@@ -591,13 +599,16 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
     const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')] });
+    // Her clips arrive in any order, and each is checked as soon as it is here.
+    const onArrival = new Map();
+    const scoreOf = (file, index) => scoring(() => timed('check', () => tools.score(file, plan.segments[index].line, at(`A${index + 1}`))));
     const filmAhead = async (file, first = 1) => {
       // Flow asks to confirm the rights to an uploaded picture. The owner answers
       // that once; until he has, her lines are filmed one after another.
       if (!tools.mayUpload || lite || (tools.lanes ?? 1) < 3 || lines.slice(first).every((texts) => texts.some((text) => kept.has(text)))) return;
       plan.segments.forEach((segment, index) => {
         if (index < first || lines[index].some((text) => kept.has(text))) return;
-        ahead.set(index, settled(fromPicture(segment, index)));
+        ahead.set(index, settled(fromPicture(segment, index).then((shot) => { onArrival.set(shot.file, settled(scoreOf(shot.file, index))); return shot; })));
       });
     };
     startBeside();
@@ -687,7 +698,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         else note(take.score);
       };
       take.note = note;
-      const alone = () => scoring(async () => { take.score = await timed('check', () => tools.score(file, segment.line, at(name))); });
+      const alone = async () => { take.score = onArrival.has(file) ? (await onArrival.get(file)).get() : await scoreOf(file, index); };
       if (later) checks.push(settled(alone().then(verdict)));
     }
     // A check that could not be done stops nothing; only an empty account does.
@@ -702,7 +713,10 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const cta = (await voiceReady).get();
 
     log('开始 剪辑');
-    const ad = await timed('edit', () => composeAd({ plan, takes, broll, coverFile, coverStill, cta, music, workdir: output }));
+    const cut = async () => { const used = takes.map((take) => take.file); return { used, ad: await timed('edit', () => composeAd({ plan, takes: takes.map((take) => ({ ...take })), broll, coverFile, coverStill, cta, music, workdir: output })) }; };
+    let { used: inFilm, ad } = await cut();
+    await Promise.all(rechecks);
+    if (takes.some((take, index) => take.file !== inFilm[index])) ({ ad } = await cut());
     return await finish({ status: 'DONE', deliverable: ad.file, cover: ad.coverFile, seconds: ad.seconds, cuts: ad.cuts, voiceScores: takes.map((take) => take.score) });
   } catch (error) {
     // Clips still being filmed are paid for: let them finish and be kept.
