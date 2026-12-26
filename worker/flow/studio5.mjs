@@ -563,12 +563,13 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const checks = [];
     const redo = [];
     const rechecks = [];
+    // A line that only has a few unclear words is not worth minutes of the customer's
+    // wait; one that is mostly wrong is. Both places that film a line again ask here.
+    const retake = (score) => (score < MOSTLY_WRONG ? {} : { until: tools.redoUntilMs ?? REDO_UNTIL_MS });
     const refilm = async ({ take, name, fresh, own, segment }) => {
       await rename(at(name, 'clip.json'), at(name, 'clip-first.json')).catch(() => {});
       try {
-        // A line that only has a few unclear words is not worth minutes of the customer's
-        // wait; one that is mostly wrong is.
-        const file = await own(await fresh(take.score < MOSTLY_WRONG ? {} : { until: tools.redoUntilMs ?? REDO_UNTIL_MS }));
+        const file = await own(await fresh(retake(take.score)));
         const speech = await heard(file, name);
         if (!speech.length) { take.note(take.score); return; }
         // The new take goes into the cut at once; it is checked meanwhile, and a worse one is taken out again.
@@ -689,7 +690,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         const first = { file, score, shot };
         await rename(at(name, 'clip.json'), at(name, 'clip-first.json'));
         try {
-          shot = await fresh();
+          shot = await fresh(retake(score));
           file = await own(shot);
           score = await tools.score(file, segment.line, at(name));
         } catch (error) { manifest.notes.push(`${name} 重拍失败：${error.message}`); score = -1; }
