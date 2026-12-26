@@ -306,6 +306,25 @@ test('an unclear line filmed from her picture is filmed once more, beside the ot
   assert.equal(shots.filter((shot) => shot.images).length, 4, 'lines 2 to 4 and the second take of line 3');
 });
 
+test('a line Flow takes away is asked for again calmly, from her picture: the face stays the same', { timeout: 240_000 }, async () => {
+  const { output, tools } = await setup();
+  const { shoot } = tools;
+  const asked = [];
+  const own = { ...tools, lanes: 4, mayUpload: true, shoot: async (prompt, folder, options) => {
+    if (path.basename(folder) === 'A2') {
+      asked.push({ prompt, picture: Boolean(options.images) });
+      if (!prompt.includes('表情自然放松')) return { status: 'ERROR', error: { code: 'DELETED', message: 'Flow took the clip away' }, approvals: [{ points: 5 }] };
+    }
+    return shoot(prompt, folder, options);
+  } };
+  const manifest = await flowVideo({ ...job, presenterTier: 'lite', plan: plan() }, path.join(output, 'taken'), own, quiet);
+  assert.equal(manifest.status, 'DONE', manifest.error);
+  assert.equal(asked.length, 2, 'asked once more, not three times');
+  assert.ok(asked.every((one) => one.picture), 'never without her picture');
+  assert.equal(asked[1].prompt.includes(plan().segments[1].line), true, 'the same words');
+  assert.equal((manifest.notes ?? []).join().includes('没成功'), false);
+});
+
 test('the cover is the presenter of this film: a chosen still, cut out, no clip of its own; a change keeps it', { timeout: 240_000 }, async () => {
   const asked = [];
   const cuts = [];
