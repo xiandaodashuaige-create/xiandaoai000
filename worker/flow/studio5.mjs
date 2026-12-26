@@ -18,6 +18,9 @@ import { forWriter, ownClip, ownScene, readMaterials } from './materials.mjs';
 import { composeAd, run as ffmpeg } from '../../api/_viral-compose.mjs';
 
 const GOOD_ENOUGH = 0.85;
+// No second take of an unclear line is started after this much filming time.
+const REDO_UNTIL_MS = 5 * 60_000;
+const MOSTLY_WRONG = 0.5;
 // Flow clips are 8 seconds; on 2026-12-23 a 34-character line lost its ending.
 const MAX_LINE = 28;
 // Points one request may cost. The presenter uses the original model: Lite can
@@ -396,7 +399,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
   // A clip already paid for is used again when the same job is restarted.
   const used = new Set();
   let pending = 0;
-  const clip = async (name, prompt, { tier = 'lite', chatUrl, owner, lane, images, calmer } = {}) => {
+  const clip = async (name, prompt, { tier = 'lite', chatUrl, owner, lane, images, calmer, until } = {}) => {
     log(`开始 ${name}`);
     const folder = at(name);
     await mkdir(folder, { recursive: true });
@@ -414,6 +417,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let why = '';
     let asked = prompt;
     for (let attempt = 1; attempt <= 5; attempt += 1) {
+      // Only a second take has a limit: the film already holds a first one to go on with.
+      if (until && Date.now() - Date.parse(manifest.startedAt) >= until) throw new Error(`flow_clip_failed:${name}:TOO_LATE${code ? `:after ${code}` : ''}`);
       if (manifest.steps.reduce((sum, step) => sum + step.points, 0) + pending + POINTS[tier] > (Number(job.maxPoints) || 200)) throw new Error('flow_points_limit');
       // Clips being filmed side by side have not reported their price yet.
       pending += POINTS[tier];
@@ -561,7 +566,9 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const refilm = async ({ take, name, fresh, own, segment }) => {
       await rename(at(name, 'clip.json'), at(name, 'clip-first.json')).catch(() => {});
       try {
-        const file = await own(await fresh());
+        // A line that only has a few unclear words is not worth minutes of the customer's
+        // wait; one that is mostly wrong is.
+        const file = await own(await fresh(take.score < MOSTLY_WRONG ? {} : { until: tools.redoUntilMs ?? REDO_UNTIL_MS }));
         const speech = await heard(file, name);
         if (!speech.length) { take.note(take.score); return; }
         // The new take goes into the cut at once; it is checked meanwhile, and a worse one is taken out again.
@@ -607,7 +614,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     };
     // Her other lines, filmed side by side from her picture once she exists.
     const ahead = new Map();
-    const fromPicture = (segment, index) => clip(`A${index + 1}`, likeText(plan, segment, lite), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')], calmer: calmText(plan, segment, lite) });
+    const fromPicture = (segment, index, more) => clip(`A${index + 1}`, likeText(plan, segment, lite), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')], calmer: calmText(plan, segment, lite), ...more });
     // Her clips arrive in any order, and each is checked as soon as it is here.
     const onArrival = new Map();
     const scoreOf = (file, index) => scoring(() => timed('check', () => tools.score(file, plan.segments[index].line, at(`A${index + 1}`))));
@@ -628,7 +635,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     for (let index = 0; index < plan.segments.length; index += 1) {
       const segment = plan.segments[index];
       const name = `A${index + 1}`;
-      const fresh = () => clip(name, presenterText(plan, segment, lite), { tier });
+      const fresh = (more) => clip(name, presenterText(plan, segment, lite), { tier, ...more });
       const old = lines[index].find((text) => kept.has(text));
       const extended = !old && !lite && Boolean(chat?.chatUrl);
       let shot;
@@ -644,7 +651,7 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         }
       }
       const pictureTake = Boolean(shot);
-      const again = pictureTake ? () => fromPicture(segment, index) : fresh;
+      const again = pictureTake ? (more) => fromPicture(segment, index, more) : fresh;
       if (shot) { /* filmed side by side */ } else if (old) shot = await clip(name, old, { tier });
       else if (extended) {
         try { shot = await clip(name, extendText(segment, plan), { tier, ...chat }); } catch (error) {
