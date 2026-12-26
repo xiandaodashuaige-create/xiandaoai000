@@ -5,7 +5,9 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import ffmpegPath from 'ffmpeg-static';
 import sharp from 'sharp';
-import { renderCloudVideo } from './_cloud-video.mjs';
+import { inspectRender, renderCloudVideo } from './_cloud-video.mjs';
+import { fullVideoEnabled, renderFullVideo } from './_viral-video.mjs';
+import { voiceFor } from './_cloud-tts.mjs';
 import { generateOpenAiImage, mediaProviderCapabilities } from './_cloud-media-providers.mjs';
 import { accentFromDominant, buildPosterPrompt, generatePosterBackground, parsePosterFacts, parsePosterRevision, posterPlacement, posterSafeZone, safeErrorCode } from './_poster-copy.mjs';
 
@@ -248,6 +250,10 @@ export async function renderVideoVersions(job, downloaded, onProgress, options, 
   return versions;
 }
 
+// #4775: whole ads on the owner's Gemini key. Only ai_hybrid jobs whose brief is
+// for Mandarin, and only while GEMINI_FULL_VIDEO_ENABLED is "true".
+export const fullVideoFor = (job, mediaEnv = process.env) => job?.workflow_mode === 'ai_hybrid' && fullVideoEnabled(mediaEnv) && voiceFor(job).language === 'zh-CN';
+
 async function runOne(accessCode, mediaEnv = process.env) {
   const job = await rpc('video_agent_claim_cloud_job', { p_access: accessCode, p_worker_id: WORKER });
   if (!job?.id) return { ok: true, claimed: false };
@@ -284,6 +290,7 @@ async function runOne(accessCode, mediaEnv = process.env) {
       for (let index = 0; index < inputs.length; index += 1) downloaded.push(await downloadToTmp(inputs[index], index, job.id));
       videoVersions = await renderVideoVersions(job, downloaded, (progress, stage) => heartbeat(accessCode, job.id, stage, progress), {
         mediaEnv,
+        inspect: inspectRender,
         onAsset: async (asset) => {
           const dest = await rpc('video_agent_issue_path', { p_access: accessCode, p_job_id: job.id, p_bucket: INPUT_BUCKET, p_file_name: asset.name });
           await upload(INPUT_BUCKET, dest, await readFile(asset.localPath), asset.type);
@@ -292,7 +299,7 @@ async function runOne(accessCode, mediaEnv = process.env) {
             p_asset: { role: asset.role, type: asset.type, name: asset.name, path: dest, generation: asset.generation },
           });
         },
-      });
+      }, fullVideoFor(job, mediaEnv) ? renderFullVideo : renderCloudVideo);
       const rendered = videoVersions[0];
       result = rendered.data;
       fileName = 'creative-cloud.mp4';
@@ -399,7 +406,7 @@ export default async function handler(req, res) {
   }
   if (req.method === 'GET') {
     if (!authorised(req)) return res.status(200).json({ ok: true, worker: WORKER });
-    return res.status(200).json({ ok: true, worker: WORKER, capability: ['image_poster', 'remix', 'ai_hybrid', 'voiceover_mix', 'bgm_mix'], provider_adapters: ['openai_image', 'vercel_ai_gateway_image', 'vercel_ai_gateway_video', 'seedance', 'runway'], providers: mediaProviderCapabilities(mediaEnv), mode: 'ai_hybrid_gateway_reference' });
+    return res.status(200).json({ ok: true, worker: WORKER, capability: ['image_poster', 'remix', 'ai_hybrid', 'voiceover_mix', 'bgm_mix'], provider_adapters: ['openai_image', 'vercel_ai_gateway_image', 'vercel_ai_gateway_video', 'seedance', 'runway'], providers: mediaProviderCapabilities(mediaEnv), mode: 'ai_hybrid_gateway_reference', gemini_full_video: fullVideoEnabled(mediaEnv) });
   }
   if (req.method !== 'POST') return res.status(405).json({ error: 'method_not_allowed' });
   try {

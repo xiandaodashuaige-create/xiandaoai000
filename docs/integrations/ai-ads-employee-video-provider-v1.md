@@ -189,3 +189,16 @@ VIDEO_AGENT_ACCESS=<server-only secret>
 - 不在第一阶段重写视频生成模型或渲染系统；
 - 不把当前内部员工页面 iframe 到客户页面；
 - 不因接入视频而改变现有图片创意、审批或 PAUSED 安全门禁。
+
+## Full-video engine on the Gemini key (#4775, off by default)
+
+`ai_hybrid` jobs in Mandarin use `api/_viral-video.mjs` when `GEMINI_FULL_VIDEO_ENABLED=true` and `GEMINI_API_KEY` is set. Everything else is unchanged.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GEMINI_FULL_VIDEO_ENABLED` | off | Switch for the whole engine |
+| `GEMINI_VIDEO_MAX_SECONDS` | 75 | Most seconds one job may shoot, retakes included |
+| `GEMINI_VIDEO_CONCURRENCY` | 3 | Shots in flight |
+| `GEMINI_VIDEO_USD_PER_MILLION_TOKENS` | none | Rate for `videoCostUsd`; without it the cost is `null`, never 0 |
+
+Known limits: the provider allows few requests per minute and per day, so this is a backup and not the main route. A realistic presenter may not ask viewers to make contact; that line is voice-over plus end card.
