@@ -306,6 +306,52 @@ test('an unclear line filmed from her picture is filmed once more, beside the ot
   assert.equal(shots.filter((shot) => shot.images).length, 4, 'lines 2 to 4 and the second take of line 3');
 });
 
+test('a line with a few unclear words does not hold the film up; one that is mostly wrong still gets its second take', { timeout: 240_000 }, async () => {
+  // Side by side from her picture, and one after another: both film a line again.
+  for (const lanes of [4, 1]) {
+    const run = async (name, first, limit) => {
+      const heard = [first, 0.97];
+      const { output, tools } = await setup({ score: async (_clip, _line, folder) => (folder.endsWith('A3') ? heard.shift() : 0.95) });
+      const own = { ...tools, lanes, mayUpload: true, redoUntilMs: limit };
+      const manifest = await flowVideo({ ...job, presenterTier: 'lite', plan: plan() }, path.join(output, name), own, quiet);
+      assert.equal(manifest.status, 'DONE', manifest.error);
+      return { manifest, takes: manifest.steps.filter((step) => step.name === 'A3') };
+    };
+    // Too late already: the first take stays, and staff are told.
+    const late = await run('late', 0.7, 1);
+    assert.equal(late.takes.length, 1, `lanes ${lanes}`);
+    assert.equal(late.manifest.voiceScores[2], 0.7);
+    assert.match(late.manifest.qaNote, /第 3 句/);
+    assert.match(late.manifest.notes.join(), /TOO_LATE/);
+    // Mostly wrong words are worth the wait.
+    const wrong = await run('wrong', 0.3, 1);
+    assert.equal(wrong.takes.length, 2, `lanes ${lanes}`);
+    assert.equal(wrong.manifest.voiceScores[2], 0.97);
+  }
+});
+
+test('a second take that Flow fails is not tried again once the limit has passed', { timeout: 240_000 }, async () => {
+  // 2026-12-26: three failures in a row held the whole film up for eight minutes.
+  const heard = [0.7, 0.97];
+  const { output, tools } = await setup({ score: async (_clip, _line, folder) => (folder.endsWith('A3') ? heard.shift() : 0.95) });
+  const now = Date.now;
+  let asked = 0;
+  let passed = 0;
+  Date.now = () => now() + passed;
+  try {
+    const manifest = await flowVideo({ ...job, plan: plan() }, path.join(output, 'failing'), { ...tools, lanes: 4, mayUpload: true, redoUntilMs: 10 * 60_000, shoot: async (prompt, folder, options) => {
+      if (path.basename(folder) === 'A3' && (asked += 1) > 1) {
+        passed = 11 * 60_000; // the failure itself takes the film past the limit
+        return { status: 'ERROR', error: { code: 'GEN_FAILED', message: 'Flow could not make this clip' } };
+      }
+      return tools.shoot(prompt, folder, options);
+    } }, quiet);
+    assert.equal(manifest.status, 'DONE', manifest.error);
+    assert.equal(manifest.steps.filter((step) => step.name === 'A3').length, 2, 'the second take is tried once');
+    assert.equal(manifest.voiceScores[2], 0.7);
+  } finally { Date.now = now; }
+});
+
 test('a line Flow takes away is asked for again calmly, from her picture: the face stays the same', { timeout: 240_000 }, async () => {
   const { output, tools } = await setup();
   const { shoot } = tools;
