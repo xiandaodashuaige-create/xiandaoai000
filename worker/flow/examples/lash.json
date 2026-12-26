@@ -1,0 +1,201 @@
+{
+  "market": "MY",
+  "customer": "test-studio5",
+  "maxPoints": 200,
+  "brief": "【本次制作需求】\n【视频需求单】\n产品/服务：美睫（睫毛嫁接）\n门店：轻羽美睫\n需求背景：想让附近上班的女生来做美睫\n目标市场：马来西亚\n目标人群：附近上班的女生，25 到 35 岁\n语言：普通话\n主打：自然不压眼，上班也合适\n不能出现：不要放价格；不要承诺效果\n结尾行动：WhatsApp 预约",
+  "plan": {
+    "offerType": "service",
+    "brand": {
+      "name": "轻羽美睫",
+      "say": "qing yu mei jie"
+    },
+    "people": "Malaysian Chinese women aged 25 to 35 in simple office clothes",
+    "presenter": "30-year-old Malaysian Chinese woman, friendly and lively, shoulder-length dark brown hair, cream knitted top and beige apron",
+    "topLine": [
+      "上班族美睫",
+      "自然不压眼"
+    ],
+    "cover": {
+      "line1": "上班美睫",
+      "line2": "自然就好",
+      "sub": "不压眼的睫毛",
+      "badge": "轻羽美睫"
+    },
+    "segments": [
+      {
+        "setting": "clean bright lash studio, daylight from a window",
+        "mood": "wide-eyed, leaning towards the camera, waving one hand to stop the viewer",
+        "line": "上班族姐妹，早上化眼妆总是手忙脚乱，别再硬撑了。",
+        "beats": [
+          {
+            "text": "上班族姐妹",
+            "big": null,
+            "visual": {
+              "kind": "presenter"
+            }
+          },
+          {
+            "text": "早上化眼妆",
+            "big": null,
+            "visual": {
+              "kind": "broll",
+              "id": "b1"
+            }
+          },
+          {
+            "text": "总是手忙脚乱",
+            "big": [
+              "总是",
+              "手忙脚乱"
+            ],
+            "visual": {
+              "kind": "broll",
+              "id": "b1"
+            }
+          },
+          {
+            "text": "别再硬撑了",
+            "big": [
+              "别再",
+              "硬撑了"
+            ],
+            "visual": {
+              "kind": "presenter"
+            }
+          }
+        ]
+      },
+      {
+        "setting": "same lash studio, beside the mirror",
+        "mood": "sympathetic, frowning slightly, touching near her own eye",
+        "line": "睫毛膏刷了又晕，想嫁接，又怕太浓太重，压得眼睛不舒服。",
+        "beats": [
+          {
+            "text": "睫毛膏刷了又晕",
+            "big": [
+              "睫毛膏",
+              "刷了又晕"
+            ],
+            "visual": {
+              "kind": "presenter"
+            }
+          },
+          {
+            "text": "想嫁接",
+            "big": null,
+            "visual": {
+              "kind": "presenter"
+            }
+          },
+          {
+            "text": "又怕太浓太重",
+            "big": [
+              "又怕",
+              "太浓太重"
+            ],
+            "visual": {
+              "kind": "presenter"
+            }
+          },
+          {
+            "text": "压得眼睛不舒服",
+            "big": null,
+            "visual": {
+              "kind": "presenter"
+            }
+          }
+        ]
+      },
+      {
+        "setting": "same lash studio, beside the treatment bed",
+        "mood": "confident smile, open hand towards the bed",
+        "line": "来轻羽美睫做嫁接睫毛，主打自然不压眼，上班也合适。",
+        "beats": [
+          {
+            "text": "来轻羽美睫",
+            "big": null,
+            "visual": {
+              "kind": "presenter"
+            }
+          },
+          {
+            "text": "做嫁接睫毛",
+            "big": null,
+            "visual": {
+              "kind": "broll",
+              "id": "b2"
+            }
+          },
+          {
+            "text": "主打自然不压眼",
+            "big": [
+              "主打",
+              "自然不压眼"
+            ],
+            "visual": {
+              "kind": "broll",
+              "id": "b2"
+            }
+          },
+          {
+            "text": "上班也合适",
+            "big": [
+              "上班",
+              "也合适"
+            ],
+            "visual": {
+              "kind": "presenter"
+            }
+          }
+        ]
+      },
+      {
+        "setting": "same lash studio, warm evening light",
+        "mood": "relaxed, warm smile, nodding",
+        "line": "下了班顺路过来，躺着休息一会儿，第二天轻松上班。",
+        "beats": [
+          {
+            "text": "下了班顺路过来",
+            "big": null,
+            "visual": {
+              "kind": "presenter"
+            }
+          },
+          {
+            "text": "躺着休息一会儿",
+            "big": [
+              "躺着",
+              "休息一会儿"
+            ],
+            "visual": {
+              "kind": "broll",
+              "id": "b3"
+            }
+          },
+          {
+            "text": "第二天轻松上班",
+            "big": [
+              "第二天",
+              "轻松上班"
+            ],
+            "visual": {
+              "kind": "presenter"
+            }
+          }
+        ]
+      }
+    ],
+    "broll": {
+      "b1": "A young office woman at a bathroom mirror in the morning hurries with a mascara brush and glances at the clock.",
+      "b2": "Close-up of a lash technician's gloved hands using tweezers to place one eyelash extension on a client lying down with closed eyes.",
+      "b3": "A young woman in office clothes lies on a treatment bed under a light blanket, eyes closed, relaxed, soft warm light."
+    },
+    "cta": {
+      "spoken": "想了解的姐妹，WhatsApp 预约轻羽美睫。",
+      "line1": "自然不压眼",
+      "line2": "上班也合适",
+      "button": "WhatsApp 预约",
+      "sub": "轻羽美睫"
+    }
+  }
+}

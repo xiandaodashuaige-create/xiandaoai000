@@ -150,35 +150,59 @@ export async function cutOut(shot) {
   if (key[1] < key[0] * 1.2 || key[1] < key[2] * 1.2) return null; // not a green backdrop
   let removed = 0;
   for (let index = 0; index < data.length; index += 4) {
-    const alpha = Math.max(0, Math.min(1, (chroma(index) - 0.07) / 0.07));
+    // The colour of near-black hair is noise, but a lit backdrop is never dark.
+    const dark = (0.34 - (data[index] + data[index + 1] + data[index + 2]) / sum) / 0.14;
+    const alpha = Math.max(0, Math.min(1, Math.max((chroma(index) - 0.07) / 0.07, dark)));
     if (alpha < 0.5) removed += 1;
     data[index + 3] = Math.round(alpha * 255);
     data[index + 1] = Math.min(data[index + 1], Math.max(data[index], data[index + 2]) + 6); // green spill
   }
+  // Crumbs of backdrop and pinholes vanish; the outline stays.
+  const { data: smooth } = await sharp(data, { raw: { width, height, channels: 4 } }).extractChannel(3).median(7).raw().toBuffer({ resolveWithObject: true });
+  for (let index = 0; index < width * height; index += 1) data[index * 4 + 3] = smooth[index];
   const share = removed / (width * height);
   if (share < 0.2 || share > 0.85) return null;
   return sharp(data, { raw: { width, height, channels: 4 } }).png().toBuffer();
 }
 
-async function coverBase(shot, output) {
-  const cutout = await cutOut(shot);
+export async function coverBase(shot, output, cut = null) {
+  const cutout = cut ? await readFile(cut) : await cutOut(shot);
   // No clean cut-out: the full photo still makes a good poster.
-  if (!cutout) { await sharp(shot).resize(W, H, { fit: 'cover' }).modulate({ saturation: 1.15 }).png().toFile(output); return; }
+  if (!cutout) {
+    // The headline fills the top third, so the photo goes below it and her face
+    // stays free; the space above is the same room, out of focus.
+    const drop = Math.round(H * 0.2);
+    const photo = await sharp(shot).resize(W, H, { fit: 'cover' }).modulate({ saturation: 1.15 }).toBuffer();
+    const fade = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H - drop}"><defs><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".12" stop-color="#fff"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#f)"/></svg>`);
+    const lower = await sharp(await sharp(photo).extract({ left: 0, top: 0, width: W, height: H - drop }).toBuffer()).ensureAlpha().composite([{ input: fade, blend: 'dest-in' }]).png().toBuffer();
+    const above = await sharp(await sharp(photo).extract({ left: 0, top: 0, width: W, height: Math.round(H * 0.12) }).toBuffer()).resize(W, H, { fit: 'fill' }).blur(40).toBuffer();
+    await sharp(above).composite([{ input: lower, left: 0, top: drop }]).png().toFile(output);
+    return;
+  }
+
   const rays = Array.from({ length: 24 }, (_, index) => {
     const point = (angle) => `${540 + 2400 * Math.cos((angle * Math.PI) / 180)},${960 + 2400 * Math.sin((angle * Math.PI) / 180)}`;
     return `<polygon points="540,960 ${point(index * 15)} ${point(index * 15 + 6)}" fill="#fff" fill-opacity=".28"/>`;
   }).join('');
   const back = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFB21E"/><stop offset="1" stop-color="#FF7A1A"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/>${rays}</svg>`);
-  const person = await sharp(cutout).trim({ threshold: 1 }).resize({ height: 1340, width: 1040, fit: 'inside' }).extend({ top: 34, bottom: 0, left: 34, right: 34, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+  // Where she runs out of the still, that straight edge goes off the poster too.
+  const still = await sharp(cutout).metadata();
+  const { info: seen } = await sharp(cutout).trim({ threshold: 1 }).toBuffer({ resolveWithObject: true });
+  const cutLeft = -(seen.trimOffsetLeft ?? 0) <= 2;
+  const cutRight = still.width + (seen.trimOffsetLeft ?? 0) - seen.width <= 2;
+  const person = await sharp(cutout).trim({ threshold: 1 }).resize(cutLeft && cutRight ? { width: W + 16 } : { height: 1340, width: 1040, fit: 'inside' }).extend({ top: 34, bottom: 0, left: 34, right: 34, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
   const { width, height } = await sharp(person).metadata();
   // White sticker edge: grow the cut-out's alpha and fill it with white.
   const { data: mask } = await sharp(person).extractChannel('alpha').blur(9).raw().toBuffer({ resolveWithObject: true });
   const sticker = Buffer.alloc(width * height * 4, 255);
   for (let index = 0; index < width * height; index += 1) sticker[index * 4 + 3] = Math.max(0, Math.min(255, (mask[index] - 14) * 12));
   const edge = await sharp(sticker, { raw: { width, height, channels: 4 } }).png().toBuffer();
-  const left = Math.max(0, Math.round((W - width) / 2) - 70);
-  const top = Math.max(0, H - height);
-  await sharp(back).composite([{ input: edge, left, top }, { input: person, left, top }]).png().toFile(output);
+  const left = cutLeft ? -42 : cutRight ? W - width + 42 : Math.max(0, Math.round((W - width) / 2) - 70);
+  // Her head stays below the headline; a taller picture loses its lower end.
+  const top = Math.max(H - 1374, H - height);
+  const part = { left: Math.max(0, -left), top: 0, width: Math.min(width - Math.max(0, -left), W - Math.max(0, left)), height: Math.min(height, H - top) };
+  const layers = await Promise.all([edge, person].map(async (layer) => ({ input: await sharp(layer).extract(part).png().toBuffer(), left: Math.max(0, left), top })));
+  await sharp(back).composite(layers).png().toFile(output);
 }
 
 /** Dark, blurred still from the shoot, so text screens belong to the same film. */
@@ -219,8 +243,8 @@ function drawCard(sheet, cut, plan) {
       sheet.text(at, end, x + w / 2, 397 + index * 120, message.text, { size: 54, color: message.me ? C.white : C.ink, max: w - 40, pop: true });
     });
   } else {
-    sheet.box(start, end, 50, 200, 620, 640, 40, C.white, { pop: true });
-    sheet.box(start, end, 50, 200, 620, 112, 40, C.blue, { layer: 4, pop: true });
+    sheet.box(start, end, 50, 200, 620, 640, 40, C.white);
+    sheet.box(start, end, 50, 200, 620, 112, 40, C.blue, { layer: 4 });
     sheet.text(start, end, 86, 256, plan.brand?.name || '', { size: 52, align: 4, max: 540 });
     sheet.text(start, end, 86, 372, visual.title, { size: 68, color: C.ink, align: 4, max: 540 });
     const lines = visual.lines.slice(0, 3);
@@ -274,15 +298,15 @@ function soundEffects({ cuts, captions, total }) {
   return wav;
 }
 
-/** takes[i] = {file, beats}, broll = {id: file}, coverFile, cta = {file, seconds}, music = file */
-export async function composeAd({ plan, takes, broll, coverFile, cta, music, workdir }) {
+/** takes[i] = {file, beats}, broll = {id: file}, coverFile or coverStill = {frame, cut}, cta = {file, seconds}, music = file */
+export async function composeAd({ plan, takes, broll, coverFile, coverStill = null, cta, music, workdir }) {
   await ensureFonts(workdir);
   const timeline = buildTimeline(plan, takes, cta.seconds);
   const { cuts, captions, voices, ctaStart, total } = timeline;
   const at = (name) => path.join(workdir, name);
-  await run(['-ss', '1.2', '-i', coverFile, '-frames:v', '1', at('cover-shot.png')], workdir);
+  if (!coverStill) await run(['-ss', '1.2', '-i', coverFile, '-frames:v', '1', at('cover-shot.png')], workdir);
   await run(['-ss', '1', '-i', Object.values(broll).at(-1) ?? takes.at(-1).file, '-frames:v', '1', at('scene.png')], workdir);
-  await Promise.all([coverBase(at('cover-shot.png'), at('cover-base.png')), calm(at('scene.png'), at('calm.png'))]);
+  await Promise.all([coverBase(coverStill?.frame ?? at('cover-shot.png'), at('cover-base.png'), coverStill?.cut), calm(at('scene.png'), at('calm.png'))]);
 
   const files = [];
   let talking = 0;
