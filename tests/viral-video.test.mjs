@@ -276,6 +276,23 @@ test('slips that need no judgement are fixed without asking the writer again', a
   assert.deepEqual(Object.keys(fixed.broll), ['b1', 'b2', 'b3']);
 });
 
+test('the contact button never carries a note about who the ad is for', async () => {
+  const subOf = (sub) => tidyPlan({ ...plan(), cta: { spoken: '有问题先问我们', button: 'WhatsApp', sub } }).cta.sub;
+  for (const viewer of ['马来西亚美容院老板娘', '新加坡美容院老板', '给上班族看', '本地年轻女性']) assert.equal(subOf(viewer), '');
+  for (const help of ['先问清楚再决定', '老板娘先来问问', 'WhatsApp 问我们', '']) assert.equal(subOf(help), help);
+  // The plan that is filmed is the tidied one, and the writer is told as well.
+  let prompt = '';
+  const made = await makePlan({ brief: `目标人群：马来西亚美容院老板娘\n${JSON.stringify(plan())}` }, {
+    ask: async (request) => {
+      if (!request.prompt.startsWith('You are the creative director')) return { unsupported: [] };
+      prompt = request.prompt;
+      return { ...plan(), cta: { ...plan().cta, sub: '马来西亚美容院老板娘' } };
+    },
+  });
+  assert.equal((made.plan ?? made).cta.sub, '');
+  assert.match(prompt, /never says who the ad is for/);
+});
+
 test('a presenter cut off by the edge of the still runs off the cover, and her head stays below the headline', async () => {
   const { coverBase } = await import('../api/_viral-compose.mjs');
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cover-'));

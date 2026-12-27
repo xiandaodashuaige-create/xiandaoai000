@@ -141,6 +141,7 @@ Rules:
 - card and chat draw an app screen: only for software. A chat reply greets, answers or offers to help; it never says a booking is made, a price is agreed or a result is certain, unless the brief says the product does that. A shop or service shows real process, details and results in broll.
 - The presenter is one host for the shop from start to end and talks TO the audience ("you"). She never pretends to be a past customer or to have had the treatment herself, and her clothes fit a host. One place can change per segment, not who she is.
 - Never ask the viewer to message, click, add or contact inside segments. That belongs only in cta.spoken (at most 24 characters).
+- cta.button and cta.sub stand inside the contact button. sub is one short thing the viewer can do or ask there, at most 9 characters, such as 先问清楚再决定; it never says who the ad is for. Wrong: 马来西亚美容院老板娘. Leave sub "" when there is nothing to add.
 - Use only facts, prices and numbers in the brief: never invent a technique, material, benefit, time saving, service style or offer. Feelings and everyday situations are fine; a visible result (glowing skin, separated lashes) is a claim, so leave it out unless the brief says it. No guarantees. No question marks in on-screen words. No platform logos.
 - style: ${Object.entries(STYLES).map(([name, style]) => `${name} = ${style.plan}`).join('; ')}. Take the one the brief or the customer's preferences ask for, in whatever words; otherwise lively.
 - SHOP PHOTOS, if present, describe the customer's real place, devices and way of working. Use them: when can_be_shown_as_is is true, show the real picture by writing that broll entry as "OWN <id>: what it shows" (each id once, at most 3); otherwise write a broll scene that looks like it (same kind of room, device shape and colour, tool, hand movement step by step). At least 1 broll scene is always filmed new. Never name a device brand the brief does not name. In a filmed scene with the shop's device, describe it with the same shape, colour and lid every time and keep it partly out of frame, close on hands and client: only the real picture shows the whole machine.
@@ -154,8 +155,14 @@ Rules:
 // A second reader: the writer is a poor judge of what it made up.
 const REVIEW = `You check an ad before money is spent. List only INVENTED FACTS: a technique, material, ingredient, number, duration, time or money saving, certificate, customer count, facility (such as a separate room), service promise, free offer, measurable result, or a first-person story of having been a customer ("I had it done", "mine feel natural") that the BRIEF does not state and that a customer could later hold the shop to. Do NOT list: rewording or emphasis of something in the brief, saying who it is for when the brief names that audience, feelings, everyday situations, the audience's problem, or how the generic service is normally done. An empty list is the usual answer. JSON only: {"unsupported":[{"text":string,"why":string}]}`;
 
+/** Small words that only name the viewer ("马来西亚美容院老板娘"): a note for whoever makes the ad, not something to read on a button. */
+const NAMES_VIEWER = /(?:老板娘?|老闆娘?|店主|店长|人群|客群|受众|女性|女士|女生|男士|妈妈|宝妈|上班族|白领|学生|人士|顾客|客户)(?:们|看)?$/u;
+const ACTION = /问|聊|看看|找|约|领|试|查|了解|咨询|联系|回复|预约/u;
+
 /** Repairs what needs no judgement, so a slip never costs another model call. */
 export function tidyPlan(plan) {
+  const sub = plain(plan?.cta?.sub);
+  if (NAMES_VIEWER.test(sub) && !ACTION.test(sub)) plan.cta.sub = '';
   if (!Array.isArray(plan?.segments)) return plan;
   const shown = new Set();
   let last = null;
