@@ -78,9 +78,18 @@ function countOccurrences(haystack, needle) {
 }
 
 const digitsToZh = (digits) => [...String(digits)].map((d) => DIGIT_TO_ZH[d] ?? d).join('');
+const PRODUCTION_TOOLS = Symbol('studio5.localTools');
+
+function countDigitCodeOccurrences(haystack, digits) {
+  if (!digits) return 0;
+  const arabicRe = new RegExp(`(?<!\\d)${digits}(?!\\d)`, 'g');
+  const zhDigits = digitsToZh(digits);
+  const zhRe = new RegExp(`(?<![零〇一二两三四五六七八九])${zhDigits}(?![零〇一二两三四五六七八九])`, 'g');
+  return (haystack.match(arabicRe)?.length ?? 0) + (haystack.match(zhRe)?.length ?? 0);
+}
 
 /** Single fail-closed voiceover verification gate (D-341, #5651). */
-export async function verifyVoiceLine(clip, expectedLine, { brand = '', scoreFn, folder, requiredTerms = [] } = {}) {
+export async function verifyVoiceLine(clip, expectedLine, { brand = '', scoreFn, folder, requiredTerms = [], allowLegacyNumericScore = false } = {}) {
   const declaredBrand = String(brand ?? '').trim();
   const normBrand = normalizeVoiceText(declaredBrand);
   const normExpected = normalizeVoiceText(expectedLine);
@@ -99,12 +108,19 @@ export async function verifyVoiceLine(clip, expectedLine, { brand = '', scoreFn,
       brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: false,
     };
   }
-  // Legacy numeric-only test stubs (localTools.score always returns an object or null).
+  // Numeric-only scores lack `heard` transcript and fail closed by default (AC12).
+  // Only legacy non-production test stubs under `node --test` opt into legacyScoreOnly.
   if (typeof raw === 'number') {
     if (Number.isNaN(raw)) {
       return {
         ok: false, unverified: true, reason: 'CHECKER_UNAVAILABLE', score: null, heard: '',
-        brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: true,
+        brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: false,
+      };
+    }
+    if (!allowLegacyNumericScore) {
+      return {
+        ok: false, unverified: true, reason: 'NO_HEARD', score: raw, heard: '',
+        brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: false,
       };
     }
     const ok = raw >= GOOD_ENOUGH;
@@ -151,10 +167,14 @@ export async function verifyVoiceLine(clip, expectedLine, { brand = '', scoreFn,
   for (const term of terms) {
     const normTerm = normalizeVoiceText(term);
     if (!normTerm) continue;
-    const expectedCount = countOccurrences(normExpected, normTerm);
+    const isDigitCode = /^\d{2,}$/.test(normTerm);
+    const expectedCount = isDigitCode
+      ? countDigitCodeOccurrences(normExpected, normTerm)
+      : countOccurrences(normExpected, normTerm);
     if (expectedCount === 0) continue;
-    let actualCount = countOccurrences(normHeard, normTerm);
-    if (/^\d{2,}$/.test(normTerm)) actualCount += countOccurrences(normHeard, digitsToZh(normTerm));
+    const actualCount = isDigitCode
+      ? countDigitCodeOccurrences(normHeard, normTerm)
+      : countOccurrences(normHeard, normTerm);
     if (actualCount < expectedCount) missingTerms.push(term);
   }
   const brandFailed = brandCheck === 'FAILED';
@@ -381,6 +401,7 @@ export function localTools(runner, { customer, market }) {
   let mayUpload = false;
   try { mayUpload = JSON.parse(readFileSync(path.join(import.meta.dirname, 'consent.json'), 'utf8')).ownGeneratedPictures === true; } catch { /* no yes on file */ }
   return {
+    [PRODUCTION_TOOLS]: true,
     /** How many clips may be filmed at once. */
     get lanes() { return tabsWork ? 4 : 1; },
     /** The owner's own yes to Flow's question about pictures, for pictures this
@@ -698,10 +719,12 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     // Free local steps first, so a fault there never wastes Flow points.
     const music = await tools.music();
     const declaredBrand = (plan.brand?.name || job.brand || '').trim();
+    const allowLegacyNumericScore = !tools?.[PRODUCTION_TOOLS] && Boolean(process.env.NODE_TEST_CONTEXT || process.execArgv.includes('--test'));
     const verifyLine = (clipFile, expectedLine, folder) => verifyVoiceLine(clipFile, expectedLine, {
       brand: declaredBrand,
       scoreFn: (c, l, f) => scoring(() => timed('check', () => tools.score(c, l, f))),
       folder,
+      allowLegacyNumericScore,
     });
     const ctaFile = at('cta.wav');
     // The closing voice is made while the filming runs; it has its own backup and is verified before delivery.

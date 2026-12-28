@@ -131,7 +131,7 @@ test('AC8b: score >= 0.85 but "AI员工" misheard as "AI人工" fails verificati
   assert.ok(verdict.missingTerms.includes('AI员工'));
 });
 
-test('AC12: missing or empty heard field in voice result fails closed as unverified', async () => {
+test('AC12: missing, empty heard, or numeric-only voice result fails closed as unverified', async () => {
   const missingHeard = await verifyVoiceLine('clip.mp4', '测试台词', {
     brand: '鹿联',
     scoreFn: async () => ({ score: 0.95 }),
@@ -147,6 +147,40 @@ test('AC12: missing or empty heard field in voice result fails closed as unverif
   assert.equal(emptyHeard.ok, false);
   assert.equal(emptyHeard.unverified, true);
   assert.equal(emptyHeard.reason, 'NO_HEARD');
+
+  const numericOnly = await verifyVoiceLine('clip.mp4', '鹿联AI员工，点击下方WhatsApp请发666', {
+    brand: '鹿联',
+    scoreFn: async () => 0.96,
+  });
+  assert.equal(numericOnly.ok, false);
+  assert.equal(numericOnly.unverified, true);
+  assert.equal(numericOnly.reason, 'NO_HEARD');
+  assert.equal(numericOnly.heard, '');
+});
+
+test('AC9b: CTA digit code uses digit boundaries so expected 666 rejects 6666 and 六六六六', async () => {
+  const extraDigit = await verifyVoiceLine('clip.mp4', '点击下方WhatsApp请发666', {
+    brand: '鹿联',
+    scoreFn: async () => ({ score: 0.96, heard: '点击下方 whatsapp 请发 6666' }),
+  });
+  assert.equal(extraDigit.ok, false);
+  assert.equal(extraDigit.reason, 'TERM_MISMATCH');
+  assert.ok(extraDigit.missingTerms.includes('666'));
+
+  const extraZhDigit = await verifyVoiceLine('clip.mp4', '点击下方WhatsApp请发666', {
+    brand: '鹿联',
+    scoreFn: async () => ({ score: 0.96, heard: '点击下方 whatsapp 请发 六六六六' }),
+  });
+  assert.equal(extraZhDigit.ok, false);
+  assert.equal(extraZhDigit.reason, 'TERM_MISMATCH');
+  assert.ok(extraZhDigit.missingTerms.includes('666'));
+
+  const exactDigit = await verifyVoiceLine('clip.mp4', '点击下方WhatsApp请发666', {
+    brand: '鹿联',
+    scoreFn: async () => ({ score: 0.96, heard: '点击下方 whatsapp 请发 666' }),
+  });
+  assert.equal(exactDigit.ok, true);
+  assert.deepEqual(exactDigit.missingTerms, []);
 });
 
 test('AC1: first take 0.09, retake 0.96 with brand & terms hit uses retake with no qaNote warning', { timeout: 240_000 }, async () => {
