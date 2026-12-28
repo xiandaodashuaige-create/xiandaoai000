@@ -29,7 +29,15 @@ const PUBLIC_HTML_PAGES = [
   "beauty-salon-ads/index.html",
   "zh-cn/beauty-salon-ads/index.html",
   "zh-hk/beauty-salon-ads/index.html",
+  "vs-ad-agency/index.html",
+  "zh-cn/vs-ad-agency/index.html",
+  "zh-hk/vs-ad-agency/index.html",
+  "how-it-works/index.html",
+  "zh-cn/how-it-works/index.html",
+  "zh-hk/how-it-works/index.html",
+  "export/index.html",
   "zh-cn/export/index.html",
+  "zh-cn/export/fb-vs-b2b-platforms/index.html",
   "video/index.html",
 ];
 
@@ -38,16 +46,23 @@ const NOINDEX_VARIANT_PAGES = ["v1.html", "v2.html", "v3.html"];
 const HOME_REQUIRED_LINKS = {
   "index.html": [
     "/beauty-salon-ads/",
-    "/zh-cn/export/",
+    "/vs-ad-agency/",
+    "/how-it-works/",
+    "/export/",
     "https://app.xiandaoai.com/experience",
   ],
   "zh-cn/index.html": [
     "/zh-cn/beauty-salon-ads/",
+    "/zh-cn/vs-ad-agency/",
+    "/zh-cn/how-it-works/",
     "/zh-cn/export/",
+    "/zh-cn/export/fb-vs-b2b-platforms/",
     "https://app.xiandaoai.com/experience",
   ],
   "zh-hk/index.html": [
     "/zh-hk/beauty-salon-ads/",
+    "/zh-hk/vs-ad-agency/",
+    "/zh-hk/how-it-works/",
     "/zh-cn/export/",
     "https://app.xiandaoai.com/experience",
   ],
@@ -78,7 +93,15 @@ export function runLocalAudit(rootDir = REPO_ROOT) {
     "https://www.xiandaoai.com/beauty-salon-ads/",
     "https://www.xiandaoai.com/zh-cn/beauty-salon-ads/",
     "https://www.xiandaoai.com/zh-hk/beauty-salon-ads/",
+    "https://www.xiandaoai.com/vs-ad-agency/",
+    "https://www.xiandaoai.com/zh-cn/vs-ad-agency/",
+    "https://www.xiandaoai.com/zh-hk/vs-ad-agency/",
+    "https://www.xiandaoai.com/how-it-works/",
+    "https://www.xiandaoai.com/zh-cn/how-it-works/",
+    "https://www.xiandaoai.com/zh-hk/how-it-works/",
+    "https://www.xiandaoai.com/export/",
     "https://www.xiandaoai.com/zh-cn/export/",
+    "https://www.xiandaoai.com/zh-cn/export/fb-vs-b2b-platforms/",
   ]) {
     assert(
       sitemap.includes(`<loc>${expectedLoc}</loc>`),
@@ -89,9 +112,13 @@ export function runLocalAudit(rootDir = REPO_ROOT) {
   const llms = fs.readFileSync(path.join(rootDir, "llms.txt"), "utf8");
   assert(
     llms.includes("https://www.xiandaoai.com/beauty-salon-ads/") &&
+      llms.includes("https://www.xiandaoai.com/vs-ad-agency/") &&
+      llms.includes("https://www.xiandaoai.com/how-it-works/") &&
+      llms.includes("https://www.xiandaoai.com/export/") &&
       llms.includes("https://www.xiandaoai.com/zh-cn/export/") &&
+      llms.includes("https://www.xiandaoai.com/zh-cn/export/fb-vs-b2b-platforms/") &&
       llms.includes("https://app.xiandaoai.com/experience"),
-    "llms.txt must link core beauty, export, and experience pages",
+    "llms.txt must link core beauty, comparison, workflow, export, and experience pages",
   );
   assert(
     /daily budget/i.test(llms) && /confirm/i.test(llms),
@@ -157,9 +184,18 @@ export function runLocalAudit(rootDir = REPO_ROOT) {
         html,
       ) &&
         !/不会自动花钱，每一步先经你确认。/.test(html) &&
-        !/不會自動花錢，每一步先經你確認。/.test(html),
+        !/不會自動花錢，每一步先經你確認。/.test(html) &&
+        !/先建成暂停状态给你看/.test(html),
       `${rel}: contains legacy copy conflicting with D-001 post-launch daily-budget optimisation`,
     );
+
+    const headerHtml = html.match(/<header[\s\S]*?<\/header>/i)?.[0] || "";
+    if (rel === "index.html" || rel === "zh-cn/index.html" || rel === "zh-hk/index.html") {
+      assert(
+        !/\/export\//.test(headerHtml),
+        `${rel}: store homepage top nav must not include /export/ (keep in footer only per PR #65)`,
+      );
+    }
 
     const publicCopySurface = html
       .replace(/<script(?![^>]*application\/ld\+json)[^>]*>[\s\S]*?<\/script>/gi, " ")
@@ -259,6 +295,36 @@ export async function runLiveHealthCheck(timeoutMs = 8000) {
     {
       name: "www export (zh-cn)",
       url: "https://www.xiandaoai.com/zh-cn/export/",
+      verify: (r) => r.status === 200 && r.text.includes("application/ld+json"),
+    },
+    {
+      name: "www export (en)",
+      url: "https://www.xiandaoai.com/export/",
+      verify: (r) => r.status === 200 && r.text.includes("application/ld+json"),
+    },
+    {
+      name: "www export fb-vs-b2b (zh-cn)",
+      url: "https://www.xiandaoai.com/zh-cn/export/fb-vs-b2b-platforms/",
+      verify: (r) => r.status === 200 && r.text.includes("application/ld+json"),
+    },
+    {
+      name: "www vs-ad-agency (en)",
+      url: "https://www.xiandaoai.com/vs-ad-agency/",
+      verify: (r) => r.status === 200 && r.text.includes("application/ld+json"),
+    },
+    {
+      name: "www vs-ad-agency (zh-cn)",
+      url: "https://www.xiandaoai.com/zh-cn/vs-ad-agency/",
+      verify: (r) => r.status === 200 && r.text.includes("application/ld+json"),
+    },
+    {
+      name: "www how-it-works (en)",
+      url: "https://www.xiandaoai.com/how-it-works/",
+      verify: (r) => r.status === 200 && r.text.includes("application/ld+json"),
+    },
+    {
+      name: "www how-it-works (zh-cn)",
+      url: "https://www.xiandaoai.com/zh-cn/how-it-works/",
       verify: (r) => r.status === 200 && r.text.includes("application/ld+json"),
     },
     {

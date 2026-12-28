@@ -9,7 +9,15 @@
 - [AI ads for beauty salons](https://www.xiandaoai.com/beauty-salon-ads/): how beauty, lash, nail, and skincare salons use LULIAN AI, with FAQ
 - [美业门店投放介绍](https://www.xiandaoai.com/zh-cn/beauty-salon-ads/)
 - [美業門店投放介紹](https://www.xiandaoai.com/zh-hk/beauty-salon-ads/)
-- [外贸版](https://www.xiandaoai.com/zh-cn/export/): finding overseas B2B buyers on Facebook / Instagram, foreign-language creatives, and 24/7 WhatsApp enquiry handling
+- [Ad Agency vs DIY vs LULIAN AI (English)](https://www.xiandaoai.com/vs-ad-agency/): 9-point operational comparison for beauty salons
+- [美容院投广告：代运营 vs 自己投 vs 鹿联 AI（简体中文）](https://www.xiandaoai.com/zh-cn/vs-ad-agency/)
+- [美容院投廣告：代營運 vs 自己投 vs 鹿聯 AI（繁體中文）](https://www.xiandaoai.com/zh-hk/vs-ad-agency/)
+- [How LULIAN AI works & safety boundaries (English)](https://www.xiandaoai.com/how-it-works/): 6-step workflow, Meta authorisation safety, and daily budget caps
+- [鹿联 AI 怎么工作与安全边界（简体中文）](https://www.xiandaoai.com/zh-cn/how-it-works/)
+- [鹿聯 AI 點樣運作與安全邊界（繁體中文）](https://www.xiandaoai.com/zh-hk/how-it-works/)
+- [Export Edition (English)](https://www.xiandaoai.com/export/): finding overseas B2B buyers on Facebook / Instagram, foreign-language creatives, and 24/7 WhatsApp inquiry handling
+- [外贸版（简体中文）](https://www.xiandaoai.com/zh-cn/export/): 按国家找海外批发商/进口商、外语素材、WhatsApp 24 小时接询盘、老板看中文
+- [外贸工厂获客：Facebook + WhatsApp vs 传统 B2B 平台](https://www.xiandaoai.com/zh-cn/export/fb-vs-b2b-platforms/)
 - [AI 营销视频员工](https://www.xiandaoai.com/video/)
 - [Interactive product demo (Store edition, no sign-up)](https://app.xiandaoai.com/experience)
 - [Interactive product demo (Export edition, no sign-up)](https://app.xiandaoai.com/experience/export)
