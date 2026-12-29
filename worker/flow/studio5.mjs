@@ -163,7 +163,7 @@ export async function verifyVoiceLine(clip, expectedLine, { brand = '', scoreFn,
   }
   const missingTerms = [];
   const terms = new Set([...CORE_REQUIRED_TERMS, ...requiredTerms]);
-  for (const digits of String(expectedLine ?? '').match(/\d{2,}/g) ?? []) terms.add(digits);
+  for (const digits of normExpected.match(/\d{2,}/g) ?? []) terms.add(digits);
   for (const term of terms) {
     const normTerm = normalizeVoiceText(term);
     if (!normTerm) continue;

@@ -167,6 +167,21 @@ test('AC9b: CTA digit code uses digit boundaries so expected 666 rejects 6666 an
   assert.equal(extraDigit.reason, 'TERM_MISMATCH');
   assert.ok(extraDigit.missingTerms.includes('666'));
 
+  const misreadPhone = await verifyVoiceLine('clip.mp4', 'WhatsApp联系 012-345 6789 预约美睫', {
+    brand: '鹿联',
+    scoreFn: async () => ({ score: 0.96, heard: 'whatsapp 联系 012 345 6788 预约美睫' }),
+  });
+  assert.equal(misreadPhone.ok, false);
+  assert.equal(misreadPhone.reason, 'TERM_MISMATCH');
+  assert.ok(misreadPhone.missingTerms.includes('0123456789'));
+
+  const exactPhone = await verifyVoiceLine('clip.mp4', 'WhatsApp联系 012-345 6789 预约美睫', {
+    brand: '鹿联',
+    scoreFn: async () => ({ score: 0.96, heard: 'whatsapp 联系 012-345 6789 预约美睫' }),
+  });
+  assert.equal(exactPhone.ok, true);
+  assert.deepEqual(exactPhone.missingTerms, []);
+
   const extraZhDigit = await verifyVoiceLine('clip.mp4', '点击下方WhatsApp请发666', {
     brand: '鹿联',
     scoreFn: async () => ({ score: 0.96, heard: '点击下方 whatsapp 请发 六六六六' }),
