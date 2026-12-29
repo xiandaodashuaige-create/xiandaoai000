@@ -21,8 +21,210 @@ const GOOD_ENOUGH = 0.85;
 // No second take of an unclear line is started after this much filming time.
 const REDO_UNTIL_MS = 5 * 60_000;
 const MOSTLY_WRONG = 0.5;
+const MAX_VOICE_TAKES = 3;
 // Flow clips are 8 seconds; on 2026-12-23 a 34-character line lost its ending.
 const MAX_LINE = 28;
+
+const TRAD_TO_SIMP = new Map([
+  ['聯', '联'], ['廣', '广'], ['員', '员'], ['預', '预'], ['約', '约'], ['療', '疗'],
+  ['護', '护'], ['臉', '脸'], ['讓', '让'], ['們', '们'], ['說', '说'], ['話', '话'],
+  ['動', '动'], ['價', '价'], ['錢', '钱'], ['買', '买'], ['賣', '卖'], ['體', '体'],
+  ['驗', '验'], ['業', '业'], ['務', '务'], ['時', '时'], ['間', '间'], ['題', '题'],
+  ['寫', '写'], ['幫', '帮'], ['給', '给'], ['這', '这'], ['個', '个'], ['沒', '没'],
+  ['過', '过'], ['還', '还'], ['來', '来'], ['開', '开'], ['關', '关'], ['裡', '里'],
+  ['專', '专'], ['產', '产'], ['術', '术'], ['錯', '错'], ['認', '认'], ['確', '确'],
+  ['詢', '询'], ['訊', '讯'], ['號', '号'], ['點', '点'], ['擊', '击'], ['絡', '络'],
+  ['視', '视'], ['頻', '频'], ['畫', '画'], ['鏡', '镜'], ['頭', '头'], ['聲', '声'],
+  ['詞', '词'], ['換', '换'], ['準', '准'], ['備', '备'], ['選', '选'], ['擇', '择'],
+  ['優', '优'], ['數', '数'], ['據', '据'], ['訂', '订'], ['單', '单'], ['記', '记'],
+  ['錄', '录'], ['報', '报'], ['試', '试'], ['請', '请'], ['問', '问'], ['復', '复'],
+  ['簡', '简'], ['輕', '轻'], ['鬆', '松'], ['實', '实'], ['際', '际'], ['網', '网'],
+  ['頁', '页'], ['結', '结'], ['構', '构'], ['總', '总'], ['館', '馆'], ['醫', '医'],
+  ['妝', '妆'], ['髮', '发'], ['紋', '纹'], ['繡', '绣'], ['脫', '脱'], ['潔', '洁'],
+  ['膚', '肤'], ['齡', '龄'], ['緊', '紧'], ['緻', '致'], ['補', '补'], ['濕', '湿'],
+  ['潤', '润'], ['養', '养'], ['顏', '颜'], ['鹿', '鹿'],
+]);
+const DIGIT_TO_ZH = { 0: '零', 1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '七', 8: '八', 9: '九' };
+const CORE_REQUIRED_TERMS = ['AI广告员工', 'AI员工', 'AI', 'WhatsApp'];
+const BRAND_SUFFIX_RE = /(?:广告投放)?ai(?:广告)?员工$|ai$|广告投放$|美容院$|美睫$|医美$|皮肤管理$/i;
+
+/** Common Flow-mispronounced phrases and clearer spoken substitutes (D-341). */
+export const EASY_WORD_SUBSTITUTIONS = [
+  ['投放人群', '投放客人'],
+  ['精准人群', '精准客人'],
+  ['人群', '客人'],
+  ['客群', '客人'],
+  ['转化率', '成交率'],
+  ['获客', '找客人'],
+];
+
+/** Lossless normalization for ASR/script comparison: fold traditional chars,
+ * lowercase, and strip punctuation/spaces (collapsing "a i" -> "ai"). */
+export function normalizeVoiceText(text) {
+  let out = '';
+  for (const ch of String(text ?? '')) out += TRAD_TO_SIMP.get(ch) ?? ch;
+  return out.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+function countOccurrences(haystack, needle) {
+  if (!needle) return 0;
+  let count = 0;
+  let pos = 0;
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    count += 1;
+    pos += needle.length;
+  }
+  return count;
+}
+
+const digitsToZh = (digits) => [...String(digits)].map((d) => DIGIT_TO_ZH[d] ?? d).join('');
+const PRODUCTION_TOOLS = Symbol('studio5.localTools');
+
+function countDigitCodeOccurrences(haystack, digits) {
+  if (!digits) return 0;
+  const arabicRe = new RegExp(`(?<!\\d)${digits}(?!\\d)`, 'g');
+  const zhDigits = digitsToZh(digits);
+  const zhRe = new RegExp(`(?<![零〇一二两三四五六七八九])${zhDigits}(?![零〇一二两三四五六七八九])`, 'g');
+  return (haystack.match(arabicRe)?.length ?? 0) + (haystack.match(zhRe)?.length ?? 0);
+}
+
+/** Single fail-closed voiceover verification gate (D-341, #5651). */
+export async function verifyVoiceLine(clip, expectedLine, { brand = '', scoreFn, folder, requiredTerms = [], allowLegacyNumericScore = false } = {}) {
+  const declaredBrand = String(brand ?? '').trim();
+  const normBrand = normalizeVoiceText(declaredBrand);
+  const normExpected = normalizeVoiceText(expectedLine);
+  let raw;
+  try {
+    raw = await scoreFn(clip, expectedLine, folder);
+  } catch (error) {
+    return {
+      ok: false, unverified: true, reason: 'CHECKER_UNAVAILABLE', score: null, heard: '',
+      brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], error: String(error?.message ?? error), legacyScoreOnly: false,
+    };
+  }
+  if (raw === null || raw === undefined) {
+    return {
+      ok: false, unverified: true, reason: 'CHECKER_UNAVAILABLE', score: null, heard: '',
+      brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: false,
+    };
+  }
+  // Numeric-only scores lack `heard` transcript and fail closed by default (AC12).
+  // Only legacy non-production test stubs under `node --test` opt into legacyScoreOnly.
+  if (typeof raw === 'number') {
+    if (Number.isNaN(raw)) {
+      return {
+        ok: false, unverified: true, reason: 'CHECKER_UNAVAILABLE', score: null, heard: '',
+        brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: false,
+      };
+    }
+    if (!allowLegacyNumericScore) {
+      return {
+        ok: false, unverified: true, reason: 'NO_HEARD', score: raw, heard: '',
+        brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: false,
+      };
+    }
+    const ok = raw >= GOOD_ENOUGH;
+    return {
+      ok, unverified: false, reason: ok ? 'OK' : 'LOW_SCORE', score: raw, heard: null,
+      brandCheck: normBrand ? 'NOT_IN_LINE' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: true,
+    };
+  }
+  const score = typeof raw.score === 'number' && !Number.isNaN(raw.score) ? raw.score : null;
+  const heard = typeof raw.heard === 'string' ? raw.heard : '';
+  if (score === null) {
+    return {
+      ok: false, unverified: true, reason: 'CHECKER_UNAVAILABLE', score: null, heard,
+      brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: false,
+    };
+  }
+  if (!heard.trim()) {
+    return {
+      ok: false, unverified: true, reason: 'NO_HEARD', score, heard: '',
+      brandCheck: normBrand ? 'UNVERIFIED' : 'SKIPPED_NO_BRAND', missingTerms: [], legacyScoreOnly: false,
+    };
+  }
+  const normHeard = normalizeVoiceText(heard);
+  let brandCheck = 'SKIPPED_NO_BRAND';
+  if (normBrand) {
+    let targetBrand = normBrand;
+    let expectedBrandCount = countOccurrences(normExpected, targetBrand);
+    if (expectedBrandCount === 0) {
+      const stem = normBrand.replace(BRAND_SUFFIX_RE, '');
+      if (stem.length >= 2 && stem !== normBrand) {
+        const stemCount = countOccurrences(normExpected, stem);
+        if (stemCount > 0) {
+          targetBrand = stem;
+          expectedBrandCount = stemCount;
+        }
+      }
+    }
+    if (expectedBrandCount === 0) brandCheck = 'NOT_IN_LINE';
+    else brandCheck = countOccurrences(normHeard, targetBrand) >= expectedBrandCount ? 'PASSED' : 'FAILED';
+  }
+  const missingTerms = [];
+  const terms = new Set([...CORE_REQUIRED_TERMS, ...requiredTerms]);
+  for (const digits of normExpected.match(/\d{2,}/g) ?? []) terms.add(digits);
+  for (const term of terms) {
+    const normTerm = normalizeVoiceText(term);
+    if (!normTerm) continue;
+    const isDigitCode = /^\d{2,}$/.test(normTerm);
+    const expectedCount = isDigitCode
+      ? countDigitCodeOccurrences(normExpected, normTerm)
+      : countOccurrences(normExpected, normTerm);
+    if (expectedCount === 0) continue;
+    const actualCount = isDigitCode
+      ? countDigitCodeOccurrences(normHeard, normTerm)
+      : countOccurrences(normHeard, normTerm);
+    if (actualCount < expectedCount) missingTerms.push(term);
+  }
+  const brandFailed = brandCheck === 'FAILED';
+  const termsFailed = missingTerms.length > 0;
+  const scoreFailed = score < GOOD_ENOUGH;
+  const ok = !brandFailed && !termsFailed && !scoreFailed;
+  const reason = ok ? 'OK' : brandFailed ? 'BRAND_MISMATCH' : termsFailed ? 'TERM_MISMATCH' : 'LOW_SCORE';
+  return { ok, unverified: false, reason, score, heard, brandCheck, missingTerms, legacyScoreOnly: false };
+}
+
+/** Replaces one hard-to-pronounce phrase in segment.line + beats (text & big) in place. */
+export function applyWordReplacement(segment, usedPairs = []) {
+  const already = new Set(usedPairs.map((item) => item.from));
+  for (const [from, to] of EASY_WORD_SUBSTITUTIONS) {
+    if (already.has(from) || !String(segment?.line ?? '').includes(from)) continue;
+    segment.line = segment.line.replaceAll(from, to);
+    for (const beat of segment.beats ?? []) {
+      if (typeof beat.text === 'string') beat.text = beat.text.replaceAll(from, to);
+      if (Array.isArray(beat.big)) beat.big = beat.big.map((part) => (typeof part === 'string' ? part.replaceAll(from, to) : part));
+    }
+    return { from, to };
+  }
+  return null;
+}
+
+/** Switches all presenter beats in a segment to a non-lip-sync visual (broll/card/chat).
+ * Returns false if no valid replacement visual is available. */
+export function switchSegmentToNonPresenterVisuals(segment, plan, broll = {}) {
+  const beats = Array.isArray(segment?.beats) ? segment.beats : [];
+  const validVisual = (visual) => {
+    if (!visual || visual.kind === 'presenter') return false;
+    if (visual.kind === 'broll') return Boolean(visual.id && broll[visual.id]);
+    return visual.kind === 'card' || visual.kind === 'chat';
+  };
+  let replacement = beats.map((beat) => beat.visual).find(validVisual) ?? null;
+  if (!replacement) {
+    const availableBrollId = Object.keys(broll).find((id) => Boolean(broll[id]));
+    if (availableBrollId) replacement = { kind: 'broll', id: availableBrollId };
+  }
+  if (!replacement && plan?.offerType === 'software') {
+    const title = plan.cover?.line1 || plan.brand?.name || '重点说明';
+    const lines = beats.map((beat) => beat.text).filter(Boolean).slice(0, 3);
+    if (lines.length) replacement = { kind: 'card', title, lines };
+  }
+  if (!replacement) return false;
+  for (const beat of beats) {
+    if (!validVisual(beat.visual)) beat.visual = structuredClone(replacement);
+  }
+  return true;
+}
 // Points one request may cost. The presenter uses the original model: Lite can
 // not extend a clip, so its presenter changes face and clothes between lines.
 const POINTS = { original: 30, lite: 7 };
@@ -199,6 +401,7 @@ export function localTools(runner, { customer, market }) {
   let mayUpload = false;
   try { mayUpload = JSON.parse(readFileSync(path.join(import.meta.dirname, 'consent.json'), 'utf8')).ownGeneratedPictures === true; } catch { /* no yes on file */ }
   return {
+    [PRODUCTION_TOOLS]: true,
     /** How many clips may be filmed at once. */
     get lanes() { return tabsWork ? 4 : 1; },
     /** The owner's own yes to Flow's question about pictures, for pictures this
@@ -311,14 +514,22 @@ export function localTools(runner, { customer, market }) {
       if (empty) return empty;
       throw new Error('flow_account_not_logged_in');
     },
-    /** Pinyin match of one line, 0 to 1; null when the checker is missing. */
+    /** Pinyin match + ASR transcript of one line; null when the checker is missing. */
     async score(clip, line, folder) {
       if (!(await exists(python))) return null;
+      const checker = path.join(runner, 'qa_voice.py');
+      if (!(await exists(checker))) return null;
       const script = path.join(folder, 'line.json');
       const report = path.join(folder, 'voice.json');
+      await mkdir(folder, { recursive: true });
       await writeFile(script, JSON.stringify([line]));
-      await command(python, [path.join(runner, 'qa_voice.py'), clip, script, report], { timeoutMs: 150_000 });
-      return (await readJson(report, null))?.perLine?.[0] ?? null;
+      const { code, stderr } = await command(python, [checker, clip, script, report], { timeoutMs: 150_000 });
+      if (code !== 0) throw new Error(`voice_checker_failed:${code}:${stderr.slice(-120)}`);
+      const data = await readJson(report, null);
+      if (!data || typeof data !== 'object') return null;
+      const score = typeof data.perLine?.[0] === 'number' ? data.perLine[0] : null;
+      const heard = typeof data.heard === 'string' ? data.heard : '';
+      return { score, heard };
     },
     async voice(text, output) {
       const config = await readJson(path.join(runner, 'config.json'), {});
@@ -507,8 +718,16 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     await keepClips(plan);
     // Free local steps first, so a fault there never wastes Flow points.
     const music = await tools.music();
+    const declaredBrand = (plan.brand?.name || job.brand || '').trim();
+    const allowLegacyNumericScore = !tools?.[PRODUCTION_TOOLS] && Boolean(process.env.NODE_TEST_CONTEXT || process.execArgv.includes('--test'));
+    const verifyLine = (clipFile, expectedLine, folder) => verifyVoiceLine(clipFile, expectedLine, {
+      brand: declaredBrand,
+      scoreFn: (c, l, f) => scoring(() => timed('check', () => tools.score(c, l, f))),
+      folder,
+      allowLegacyNumericScore,
+    });
     const ctaFile = at('cta.wav');
-    // The closing voice is made while the filming runs; it has its own backup.
+    // The closing voice is made while the filming runs; it has its own backup and is verified before delivery.
     const voiceReady = settled((async () => {
       if (!(await exists(ctaFile))) {
         // The same closing line in the same voice is only ever made once.
@@ -521,7 +740,35 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         }
         await copyFile(kept, ctaFile);
       }
-      return { file: ctaFile, seconds: (await heard(ctaFile, 'cta')).at(-1)?.end ?? await secondsOf(ctaFile) };
+      let ctaSpeech = await heard(ctaFile, 'cta');
+      let ctaSeconds = ctaSpeech.at(-1)?.end ?? await secondsOf(ctaFile);
+      let ctaVerdict = await verifyLine(ctaFile, plan.cta.spoken, at('cta'));
+      if (ctaVerdict.unverified) {
+        throw Object.assign(new Error(`voice_unverified:cta:${ctaVerdict.reason}`), { stage: '未完成口播核验：结尾行动句核验失败' });
+      }
+      if (!ctaVerdict.ok || !(ctaSeconds > 0)) {
+        const retryFile = at('cta-retry.wav');
+        try {
+          await timed('voice', () => tools.voice(plan.cta.spoken, retryFile, { preferSpare: true }));
+        } catch (error) {
+          throw Object.assign(new Error(`cta_voiceover_failed:${error.message}`), { stage: '结尾行动句口播没做好，请修改结尾台词后重做' });
+        }
+        const retrySpeech = await heard(retryFile, 'cta-retry');
+        const retrySeconds = retrySpeech.at(-1)?.end ?? await secondsOf(retryFile);
+        const retryVerdict = await verifyLine(retryFile, plan.cta.spoken, at('cta-retry'));
+        if (retryVerdict.unverified) {
+          throw Object.assign(new Error(`voice_unverified:cta-retry:${retryVerdict.reason}`), { stage: '未完成口播核验：结尾行动句复核失败' });
+        }
+        if (!retryVerdict.ok || !(retrySeconds > 0)) {
+          const brandNote = retryVerdict.brandCheck === 'FAILED' || ctaVerdict.brandCheck === 'FAILED' ? '（品牌名没念清）' : '';
+          throw Object.assign(new Error(`cta_voiceover_failed:${retryVerdict.reason}`), { stage: `结尾行动句口播没做好${brandNote}，请修改结尾台词后重做` });
+        }
+        await copyFile(retryFile, ctaFile);
+        ctaSpeech = retrySpeech;
+        ctaSeconds = retrySeconds;
+        ctaVerdict = retryVerdict;
+      }
+      return { file: ctaFile, seconds: ctaSeconds, score: ctaVerdict.score, verification: ctaVerdict };
     })());
 
     await mkdir(at('ready'), { recursive: true });
@@ -565,8 +812,8 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const rechecks = [];
     // A line that only has a few unclear words is not worth minutes of the customer's
     // wait; one that is mostly wrong is. Both places that film a line again ask here.
-    const retake = (score) => (score < MOSTLY_WRONG ? {} : { until: tools.redoUntilMs ?? REDO_UNTIL_MS });
-    const refilm = async ({ take, name, fresh, own, segment }) => {
+    const retake = (score) => ((score ?? 0) < MOSTLY_WRONG ? {} : { until: tools.redoUntilMs ?? REDO_UNTIL_MS });
+    const refilmLegacy = async ({ take, name, fresh, own, segment }) => {
       await rename(at(name, 'clip.json'), at(name, 'clip-first.json')).catch(() => {});
       try {
         const file = await own(await fresh(retake(take.score)));
@@ -575,13 +822,104 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         // The new take goes into the cut at once; it is checked meanwhile, and a worse one is taken out again.
         const first = { file: take.file, score: take.score, beats: take.beats };
         Object.assign(take, { file, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) });
-        rechecks.push(scoring(() => timed('check', () => tools.score(file, segment.line, at(name)))).catch(() => null).then((score) => {
-          Object.assign(take, score > first.score ? { score } : first);
+        rechecks.push(verifyLine(file, segment.line, at(name)).then((verdict) => {
+          const score = verdict.score;
+          Object.assign(take, score !== null && score > first.score ? { score, verification: verdict } : first);
           take.note(take.score);
         }));
         return;
       } catch (error) { if (/^flow_no_points/.test(error.message)) throw error; manifest.notes.push(`${name} 重拍失败：${error.message}`); }
       take.note(take.score);
+    };
+    const appendQaNote = (text) => { manifest.qaNote = `${manifest.qaNote ?? ''}${text}`; };
+    const remediateSegment = async ({ take, index, name, segment, fresh, own }) => {
+      const initial = take.verification;
+      if (!initial || initial.unverified) {
+        const why = initial?.reason === 'NO_HEARD' ? '（缺少识别文本）' : '';
+        throw Object.assign(new Error(`voice_unverified:${name}:${initial?.reason ?? 'UNKNOWN'}`), { stage: `未完成口播核验：第 ${index + 1} 句${why}` });
+      }
+      if (initial.ok) return;
+      if (initial.legacyScoreOnly) {
+        await refilmLegacy({ take, name, fresh, own, segment });
+        return;
+      }
+      let attempts = 1;
+      let brandFailedEver = initial.brandCheck === 'FAILED';
+      let lastVerdict = initial;
+      const replacedPairs = [];
+      const pointsSpent = () => manifest.steps.reduce((sum, step) => sum + step.points, 0);
+      while (attempts < MAX_VOICE_TAKES) {
+        if (pointsSpent() + pending + POINTS[tier] > (Number(job.maxPoints) || 200)) break;
+        const sub = applyWordReplacement(segment, replacedPairs);
+        if (sub) {
+          replacedPairs.push(sub);
+          (manifest.wordReplacements ??= []).push({ segmentIndex: index, ...sub });
+          await writeFile(at('plan.json'), JSON.stringify(plan, null, 2));
+        }
+        attempts += 1;
+        await rename(at(name, 'clip.json'), at(name, `clip-attempt-${attempts - 1}.json`)).catch(() => {});
+        let file;
+        try {
+          file = await own(await fresh(retake(lastVerdict.score)));
+        } catch (error) {
+          if (/^flow_no_points/.test(error.message)) throw error;
+          if (/^flow_points_limit/.test(error.message)) break;
+          manifest.notes.push(`${name} 第 ${attempts} 次重拍失败：${error.message}`);
+          continue;
+        }
+        const speech = await heard(file, name);
+        if (!speech.length) {
+          manifest.notes.push(`${name} 第 ${attempts} 次重拍无有效人声`);
+          continue;
+        }
+        const verdict = await verifyLine(file, segment.line, at(name));
+        if (verdict.unverified) {
+          throw Object.assign(new Error(`voice_unverified:${name}:${verdict.reason}`), { stage: `未完成口播核验：第 ${index + 1} 句` });
+        }
+        if (verdict.brandCheck === 'FAILED') brandFailedEver = true;
+        lastVerdict = verdict;
+        if (verdict.ok) {
+          Object.assign(take, { file, score: verdict.score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)), verification: verdict });
+          if (replacedPairs.length) {
+            const detail = replacedPairs.map((pair) => `「${pair.from}」改为「${pair.to}」`).join('、');
+            appendQaNote(`第 ${index + 1} 句已将${detail}，字幕已同步。`);
+          }
+          return;
+        }
+      }
+      // All retakes failed or points reached maxPoints: fall back to system voiceover using the final segment.line.
+      const { cover: _ignoredCover, ...availableBroll } = filmed;
+      const switched = switchSegmentToNonPresenterVisuals(segment, plan, availableBroll);
+      if (!switched) {
+        const brandNote = brandFailedEver ? '（品牌名没念清）' : '';
+        throw Object.assign(new Error(`voice_fallback_no_visual:${name}`), { stage: `第 ${index + 1} 句口播没做好${brandNote}，且没有可用替换画面，请修改台词后重做` });
+      }
+      await writeFile(at('plan.json'), JSON.stringify(plan, null, 2));
+      const voiceFile = at(`${name}-voice.wav`);
+      try {
+        await timed('voice', () => tools.voice(segment.line, voiceFile));
+      } catch (error) {
+        const brandNote = brandFailedEver ? '（品牌名没念清）' : '';
+        throw Object.assign(new Error(`voice_fallback_failed:${name}:${error.message}`), { stage: `第 ${index + 1} 句口播没做好${brandNote}，请修改台词后重做` });
+      }
+      const voiceSpeech = await heard(voiceFile, `${name}-voice`);
+      if (!voiceSpeech.length) {
+        const brandNote = brandFailedEver ? '（品牌名没念清）' : '';
+        throw Object.assign(new Error(`voice_fallback_silent:${name}`), { stage: `第 ${index + 1} 句口播没做好${brandNote}，请修改台词后重做` });
+      }
+      const voiceVerdict = await verifyLine(voiceFile, segment.line, at(`${name}-voice`));
+      if (voiceVerdict.unverified) {
+        throw Object.assign(new Error(`voice_unverified:${name}-voice:${voiceVerdict.reason}`), { stage: `未完成口播核验：第 ${index + 1} 句配音核验失败` });
+      }
+      if (!voiceVerdict.ok) {
+        if (voiceVerdict.brandCheck === 'FAILED') brandFailedEver = true;
+        const brandNote = brandFailedEver ? '（品牌名没念清）' : '';
+        throw Object.assign(new Error(`voice_fallback_rejected:${name}:${voiceVerdict.reason}`), { stage: `第 ${index + 1} 句口播没做好${brandNote}，请修改台词后重做` });
+      }
+      Object.assign(take, { file: voiceFile, voiceover: true, score: voiceVerdict.score, beats: beatTimes(segment.beats, phrasesFor(segment.line, voiceSpeech)), verification: voiceVerdict });
+      const brandPrefix = brandFailedEver ? '品牌名没念清，' : '';
+      const replaceDetail = replacedPairs.length ? `，并将${replacedPairs.map((pair) => `「${pair.from}」改为「${pair.to}」`).join('、')}，字幕已同步` : '';
+      appendQaNote(`第 ${index + 1} 句${brandPrefix}已改用配音${replaceDetail}。`);
     };
     // The cover is the presenter of this very film: her liveliest moment, cut out.
     // Flow takes such posed cover clips away again and again, and this costs nothing.
@@ -618,14 +956,14 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     const fromPicture = (segment, index, more) => clip(`A${index + 1}`, likeText(plan, segment, lite), { tier, lane: index ? 3 + index : 0, images: [at('host.jpg')], calmer: calmText(plan, segment, lite), ...more });
     // Her clips arrive in any order, and each is checked as soon as it is here.
     const onArrival = new Map();
-    const scoreOf = (file, index) => scoring(() => timed('check', () => tools.score(file, plan.segments[index].line, at(`A${index + 1}`))));
+    const verifyArrival = (file, index) => verifyLine(file, plan.segments[index].line, at(`A${index + 1}`));
     const filmAhead = async (file, first = 1) => {
       // Flow asks to confirm the rights to an uploaded picture. The owner answers
       // that once; until he has, her lines are filmed one after another.
       if (!tools.mayUpload || (tools.lanes ?? 1) < 3 || lines.slice(first).every((texts) => texts.some((text) => kept.has(text)))) return;
       plan.segments.forEach((segment, index) => {
         if (index < first || lines[index].some((text) => kept.has(text))) return;
-        ahead.set(index, settled(fromPicture(segment, index).then((shot) => { onArrival.set(shot.file, settled(scoreOf(shot.file, index))); return shot; })));
+        ahead.set(index, settled(fromPicture(segment, index).then((shot) => { onArrival.set(shot.file, settled(verifyArrival(shot.file, index))); return shot; })));
       });
     };
     startBeside();
@@ -681,23 +1019,12 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
         await ffmpeg(['-ss', (seconds - 8).toFixed(3), '-i', file, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-c:a', 'aac', part], output);
         return part;
       };
-      let file = await own(shot);
+      const file = await own(shot);
       // In one conversation the next line is filmed while this one is checked.
+      // Reused clips are always re-verified against the current segment.line (D-341 AC 6).
       const later = (!lite || pictureTake) && !old;
-      let score = old ? kept.get(old)?.score ?? null : later ? null : await timed('check', () => tools.score(file, segment.line, at(name)));
-      // Without a conversation each clip stands alone and can be redone at once.
-      if (!old && score !== null && score < GOOD_ENOUGH) {
-        const first = { file, score, shot };
-        await rename(at(name, 'clip.json'), at(name, 'clip-first.json'));
-        try {
-          shot = await fresh(retake(score));
-          file = await own(shot);
-          score = await tools.score(file, segment.line, at(name));
-        } catch (error) { manifest.notes.push(`${name} 重拍失败：${error.message}`); score = -1; }
-        if (score < first.score) ({ file, score, shot } = first);
-      }
-      const note = (value) => { if (value !== null && value < GOOD_ENOUGH) manifest.qaNote = `${manifest.qaNote ?? ''}第 ${index + 1} 句口播有个别字可能不够清楚，画面上的字幕是准确的。`; };
-      note(score);
+      const initialVerdict = later ? null : await verifyLine(file, segment.line, at(name));
+      const note = (value) => { if (value !== null && value < GOOD_ENOUGH) appendQaNote(`第 ${index + 1} 句口播有个别字可能不够清楚，画面上的字幕是准确的。`); };
       if (!old || !chat) chat = lite || !shot.chatUrl ? null : { chatUrl: shot.chatUrl, owner: shot.owner };
       if (!index && !pictured) {
         await ffmpeg(['-ss', '0.4', '-i', file, '-frames:v', '1', '-q:v', '2', at('host.jpg')], output);
@@ -705,28 +1032,31 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
       }
       const speech = await heard(file, name);
       if (!speech.length) throw new Error(`flow_no_speech:${name}`);
-      const take = { file, score, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)) };
+      const take = { file, score: initialVerdict?.score ?? null, verification: initialVerdict, beats: beatTimes(segment.beats, phrasesFor(segment.line, speech)), note };
       takes.push(take);
-      const verdict = () => {
-        // A clip that began a conversation, or came from her picture, can be filmed
-        // once more by itself. From her picture that starts at once, beside the rest.
-        const unclear = take.score !== null && take.score < GOOD_ENOUGH;
-        if (unclear && pictureTake) return refilm({ take, name, fresh: again, own, segment });
-        if (unclear && !extended) redo.push({ take, name, fresh: again, own, segment });
-        else note(take.score);
+      const enqueueIfFailed = (verdict) => {
+        take.score = verdict.score;
+        take.verification = verdict;
+        if (verdict.unverified || !verdict.ok) {
+          if (verdict.legacyScoreOnly && pictureTake) return refilmLegacy({ take, name, fresh: again, own, segment });
+          if (verdict.legacyScoreOnly && extended) { note(verdict.score); return; }
+          redo.push({ take, index, name, fresh: again, own, segment });
+        }
       };
-      take.note = note;
-      const alone = async () => { take.score = onArrival.has(file) ? (await onArrival.get(file)).get() : await scoreOf(file, index); };
-      if (later) checks.push(settled(alone().then(verdict)));
+      if (later) {
+        const alone = async () => (onArrival.has(file) ? (await onArrival.get(file)).get() : await verifyArrival(file, index));
+        checks.push(settled(alone().then(enqueueIfFailed)));
+      } else {
+        enqueueIfFailed(initialVerdict);
+      }
     }
-    // A check that could not be done stops nothing; only an empty account does.
     const still = settled(filmed.cover || kept.has(coverText(plan)) ? Promise.resolve(null) : timed('cover', () => stillOf(takes)));
-    for (const check of await Promise.all(checks)) { try { check.get(); } catch (error) { if (/^flow_(no_points|points_limit)/.test(error.message)) throw error; manifest.notes.push(`口播没检查成：${error.message}`); } }
-    for (const one of redo.filter(({ take }) => takes.includes(take))) await refilm(one);
+    for (const check of await Promise.all(checks)) check.get();
     if (beside) (await beside).get();
     await filmExtras(); // whatever is left, or everything when only one clip at a time is possible
+    for (const one of redo.filter(({ take }) => takes.includes(take))) await remediateSegment(one);
     const { cover, ...broll } = filmed;
-    const coverFile = cover ?? takes[0].file;
+    const coverFile = cover ?? takes.find((take) => !take.voiceover)?.file ?? Object.values(broll)[0] ?? takes[0].file;
     const coverStill = (await still).get();
     const cta = (await voiceReady).get();
 
@@ -735,11 +1065,11 @@ export async function flowVideo(job, output, tools, { log = console.log } = {}) 
     let { used: inFilm, ad } = await cut();
     await Promise.all(rechecks);
     if (takes.some((take, index) => take.file !== inFilm[index])) ({ ad } = await cut());
-    return await finish({ status: 'DONE', deliverable: ad.file, cover: ad.coverFile, seconds: ad.seconds, cuts: ad.cuts, voiceScores: takes.map((take) => take.score) });
+    return await finish({ status: 'DONE', deliverable: ad.file, cover: ad.coverFile, seconds: ad.seconds, cuts: ad.cuts, voiceScores: takes.map((take) => take.score), ctaVoiceScore: cta.score });
   } catch (error) {
     // Clips still being filmed are paid for: let them finish and be kept.
     if (working.size) await Promise.all(working);
-    return finish({ status: 'FAILED', error: String(error.message).slice(0, 600) });
+    return finish({ status: 'FAILED', error: String(error.message).slice(0, 600), ...(error.stage ? { stage: error.stage } : {}) });
   } finally { await tools.close?.(); }
 }
 

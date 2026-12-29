@@ -116,7 +116,11 @@ export function buildTimeline(plan, takes, ctaSeconds) {
     clock_ = at(to);
   });
   const ctaStart = clock_ + 0.03;
-  const total = ctaStart + ctaSeconds / VOICE_SPEED + 0.6;
+  const ctaEnd = ctaStart + ctaSeconds / VOICE_SPEED;
+  const total = ctaEnd + 0.6;
+  if (plan.cta?.spoken) {
+    captions.push({ start: ctaStart, end: ctaEnd, text: plan.cta.spoken, big: null, onCard: true, hidden: false, isCta: true });
+  }
   cuts.push({ start: clock_, end: total, visual: { kind: 'end' } });
   // One picture held for two beats is one cut, unless it is the presenter:
   // a punch-in keeps a talking head moving.
@@ -305,7 +309,8 @@ export async function composeAd({ plan, takes, broll, coverFile, coverStill = nu
   const { cuts, captions, voices, ctaStart, total } = timeline;
   const at = (name) => path.join(workdir, name);
   if (!coverStill) await run(['-ss', '1.2', '-i', coverFile, '-frames:v', '1', at('cover-shot.png')], workdir);
-  await run(['-ss', '1', '-i', Object.values(broll).at(-1) ?? takes.at(-1).file, '-frames:v', '1', at('scene.png')], workdir);
+  const sceneSource = Object.values(broll).at(-1) ?? takes.find((take) => !take.voiceover)?.file ?? coverFile;
+  await run(['-ss', '1', '-i', sceneSource, '-frames:v', '1', at('scene.png')], workdir);
   await Promise.all([coverBase(coverStill?.frame ?? at('cover-shot.png'), at('cover-base.png'), coverStill?.cut), calm(at('scene.png'), at('calm.png'))]);
 
   const files = [];

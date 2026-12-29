@@ -57,12 +57,23 @@ export const itemOf = (brief) => (String(brief ?? '').match(/(?:产品\/服务|P
  * uses the original model for the presenter (D-220 item 5). */
 export const premiumOf = (brief) => /^【生成方式】.*\btier\s*=\s*premium\b/im.test(String(brief ?? ''));
 
+/** Explicit brand/shop name carried on the order or stated in the brief. */
+export const brandOf = (order) => {
+  for (const field of [order?.brand, order?.brand_name, order?.shop_name, order?.store_name]) {
+    if (typeof field === 'string' && field.trim()) return field.trim();
+  }
+  const matched = String(order?.brief ?? '').match(/(?:^|\n)\s*(?:品牌名?|店名|Brand)\s*[：:]\s*([^\n，。,；;]+)/i)?.[1]?.trim() ?? '';
+  return matched;
+};
+
 /** An order as the filming engine wants it. A change reuses the customer's own earlier film. */
 export async function orderToJob(order, memory, customer, { files = [], missed = [] } = {}) {
   const parent = order.revision_prompt ? await memory.film(order.parent_job_id) : null;
   const premium = premiumOf(order.brief);
+  const brand = brandOf(order);
   return {
     market: marketOf(order.brief), customer, presenterTier: premium ? 'original' : 'lite', maxPoints: premium ? 200 : 80,
+    ...(brand ? { brand } : {}),
     brief: parent || !order.revision_prompt ? ownWords(order.brief) : `${ownWords(order.brief)}\n\n客户对上一版的修改要求，必须做到：${order.revision_prompt}`,
     preferences: await memory.preferences(),
     files, missed, shop: files.length ? [] : (await memory.shop()).filter((item) => item.item && item.item === itemOf(order.brief)).slice(-4), host: await memory.host(),
@@ -174,7 +185,7 @@ export async function serve(order, { api, results, memories, film, log = () => {
     try { await film(jobFile, folder); } finally { clearInterval(timer); }
     manifest = read(manifestFile);
     if (manifest?.error?.includes('flow_account_not_logged_in')) return true;
-    if (manifest?.status !== 'DONE') throw new Error(`出片失败：${manifest?.error ?? '程序中途停了'}`);
+    if (manifest?.status !== 'DONE') throw Object.assign(new Error(`出片失败：${manifest?.stage ?? manifest?.error ?? '程序中途停了'}`), manifest?.stage ? { stage: manifest.stage } : {});
   }
   await api.beat(order.id, '拍好了，正在回传', 95);
   const to = await api.upload(order.id, manifest.deliverable);
